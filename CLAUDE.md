@@ -83,7 +83,7 @@ freefall/orchestrator/
 ```
 
 Task state lives in `<state dir>/tasks/<task-id>/` (`plan.json`, `plan.md`, `memory.md`, `log.jsonl`),
-where the state dir is next to the config dir from `config.config_dir()`. Screenshots are **not**
+where the state dir is `config.config_dir()` (override with `FREEFALL_STATE_DIR`). Screenshots are **not**
 written to disk unless `agent.save_screenshots = true`.
 
 ## Phases (one branch and one pull request each)

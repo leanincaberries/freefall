@@ -34,7 +34,8 @@ def wait_port(port: int, timeout: float = 10) -> None:
     raise RuntimeError(f"port {port} never opened")
 
 
-def scenario(name: str, space: str, no_tools: bool, port: int, env: dict, tmp: Path) -> bool:
+def scenario(name: str, space: str, no_tools: bool, port: int, env: dict, tmp: Path,
+             orchestrate: bool = False) -> bool:
     target_log = tmp / f"{name}-target.jsonl"
     req_log = tmp / f"{name}-requests.jsonl"
     procs = []
@@ -50,7 +51,8 @@ def scenario(name: str, space: str, no_tools: bool, port: int, env: dict, tmp: P
         run = subprocess.run(
             [sys.executable, "-m", "freefall", "run", "--provider", "custom",
              "--base-url", f"http://127.0.0.1:{port}/v1", "--model", "fake-vl",
-             "--coords", space, "type hello freefall and press the red button"],
+             "--coords", space, *(["--orchestrate"] if orchestrate else []),
+             "type hello freefall and press the red button"],
             env=env, capture_output=True, text=True, timeout=90,
         )
         print(run.stdout)
@@ -62,6 +64,14 @@ def scenario(name: str, space: str, no_tools: bool, port: int, env: dict, tmp: P
         print(f"[{name}] target events: {events}")
         print(f"[{name}] requests: {len(reqs)}, tools param per request: {[r['has_tools'] for r in reqs]}, "
               f"images per request: {[r['images'] for r in reqs]}")
+        if orchestrate:
+            state = Path(env["FREEFALL_STATE_DIR"]) / "tasks"
+            plans = [json.loads(p.read_text()) for p in state.glob("*/plan.json")]
+            ok = ok and len(plans) == 1 and plans[0]["status"] == "finished"
+            ok = ok and [s["status"] for s in plans[0]["steps"]] == ["done", "done"]
+            ok = ok and sum("You are the verifier" in r["system"] for r in reqs) == 2
+            print(f"[{name}] plan: {plans[0]['status'] if plans else None}, "
+                  f"steps: {[s['status'] for s in plans[0]['steps']] if plans else []}")
         if no_tools:
             ok = ok and reqs[0]["has_tools"] and not any(r["has_tools"] for r in reqs[1:])
             ok = ok and "```json" in reqs[-1]["system"]
@@ -78,7 +88,8 @@ def main() -> int:
     xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
                             stderr=subprocess.DEVNULL)
     time.sleep(1.0)
-    env = dict(os.environ, DISPLAY=DISPLAY, QT_QPA_PLATFORM="xcb", XDG_CONFIG_HOME=tempfile.mkdtemp())
+    env = dict(os.environ, DISPLAY=DISPLAY, QT_QPA_PLATFORM="xcb", XDG_CONFIG_HOME=tempfile.mkdtemp(),
+               FREEFALL_STATE_DIR=tempfile.mkdtemp())
     env.pop("WAYLAND_DISPLAY", None)
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -86,6 +97,9 @@ def main() -> int:
             results = [
                 scenario("native-norm1000", "norm1000", False, 8765, env, tmp),
                 scenario("jsonfallback-pixels", "pixels", True, 8766, env, tmp),
+                scenario("coordinator-native", "norm1000", False, 8767, env, tmp, orchestrate=True),
+                scenario("coordinator-jsonfallback", "pixels", True, 8768,
+                         {**env, "FREEFALL_STATE_DIR": tempfile.mkdtemp()}, tmp, orchestrate=True),
             ]
     finally:
         xvfb.terminate()

@@ -76,19 +76,23 @@ class Agent:
         before_capture: Callable[[], None] | None = None,
         after_capture: Callable[[], None] | None = None,
         confirm: Confirm | None = None,
+        stop_event: threading.Event | None = None,
+        llm: LLM | None = None,
     ):
         self.cfg = cfg
         self.emit: Emit = emit or (lambda kind, data: None)
-        self.llm = LLM(cfg)
+        self.llm = llm or LLM(cfg)
         self.space = resolve_coordinate_space(cfg.model.get("coordinate_space", "auto"), self.llm.model)
         self.capturer = ScreenCapturer(cfg.screen, self.space, before_capture, after_capture)
-        self.stop_event = threading.Event()
+        self.stop_event = stop_event or threading.Event()
         self.executor = Executor(cfg.agent, self.emit, self.stop_event, self.capturer)
         self.mode = cfg.agent.get("mode", "do")
         self.confirm_cb = confirm
         self.confirm_all = str(cfg.agent.get("confirm", "off")).lower() == "all"
         self.history: list[dict] = []
         self.running = False
+        # how the last _run ended: finish | ask_user | answer | max_steps
+        self.last_outcome = ""
 
     # -- public API ------------------------------------------------------------------
     def set_mode(self, mode: str) -> None:
@@ -136,6 +140,19 @@ class Agent:
             self.emit("control", {"active": False})
             self.emit("done", {"text": final, "reason": reason})
         return final
+
+    def run_step(self, goal: str, max_steps: int | None = None) -> tuple[str, str]:
+        """Run one delegated step with a fresh history (used by the screen worker).
+
+        Unlike run(), this emits no control/done events and lets Stopped, UserTookOver and
+        LLMError propagate to the caller. Returns (outcome, final_text)."""
+        saved_history, saved_mode = self.history, self.mode
+        self.history, self.mode = [], "do"
+        try:
+            text = self._run(goal, max_steps)
+            return self.last_outcome, text
+        finally:
+            self.history, self.mode = saved_history, saved_mode
 
     # -- internals ---------------------------------------------------------------------
     def _check_stop(self) -> None:
@@ -202,14 +219,15 @@ class Agent:
             return True
         return answer == "yes"
 
-    def _run(self, user_text: str) -> str:
+    def _run(self, user_text: str, max_steps: int | None = None) -> str:
         tools = tools_for_mode(self.mode)
         known = {t["function"]["name"] for t in tools}
         self.executor.watch_mouse = bool(self.cfg.agent.get("pause_on_user_mouse", True)) and self.mode == "do"
         self.executor.reset_baseline()
-        max_steps = int(self.cfg.agent.get("max_steps", 40))
+        max_steps = int(max_steps or self.cfg.agent.get("max_steps", 40))
         settle = float(self.cfg.agent.get("settle_delay", 0.35))
 
+        self.last_outcome = ""
         frame = self._observe()
         self.history.append({"role": "user", "content": [
             {"type": "text", "text": user_text},
@@ -224,15 +242,18 @@ class Agent:
             if reply.text:
                 self.emit("assistant", {"text": reply.text})
             if not reply.tool_calls:
+                self.last_outcome = "answer"
                 return reply.text
 
             results: dict[str, str] = {}
             end_message: str | None = None
+            end_name = ""
             try:
                 for call in reply.tool_calls:
                     if call.name in END_TOOL_NAMES:
                         end_message = str(call.arguments.get("message") or call.arguments.get("question")
                                           or reply.text or "Done.")
+                        end_name = call.name
                         results[call.id] = "ok"
                         break
                     if call.name not in known:
@@ -260,6 +281,7 @@ class Agent:
                 self._append_results(reply, results)
 
             if end_message is not None:
+                self.last_outcome = end_name
                 if end_message != reply.text:
                     self.emit("assistant", {"text": end_message})
                 return end_message
@@ -273,6 +295,7 @@ class Agent:
                 self._image_part(frame),
             ]})
 
+        self.last_outcome = "max_steps"
         msg = f"I stopped after {max_steps} steps without finishing. Tell me how to continue."
         self.emit("assistant", {"text": msg})
         return msg
