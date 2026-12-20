@@ -57,6 +57,13 @@ def test_get_xy_variants():
     assert get_xy({"coordinate": [5, 6]}) == (5.0, 6.0)
     assert get_xy({"point": "(7, 8)"}) == (7.0, 8.0)
     assert get_xy({"start_box": [0, 0, 10, 20]}) == (5.0, 10.0)
+    assert get_xy({"point_2d": [746, 728]}) == (746.0, 728.0)  # Qwen-VL grounding format
+    assert get_xy({"bbox_2d": [700, 700, 800, 760]}) == (750.0, 730.0)
+    assert get_xy({"coordinate": [[3, 4]]}) == (3.0, 4.0)
+    assert get_xy({"position": {"x": 1, "y": 2}}) == (1.0, 2.0)
+    assert get_xy({"point": "[5, 6]"}) == (5.0, 6.0)
+    with pytest.raises(ValueError, match="got {'label': 'Settings'}"):
+        get_xy({"label": "Settings"})
     with pytest.raises(ValueError):
         get_xy({})
 
