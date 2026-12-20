@@ -32,77 +32,67 @@ The UI contract is the `emit(kind, data)` callback (`status`, `assistant`, `acti
 **Anything new must keep driving the UI through these**, so the panel, overlay, voice and terminal mode
 keep working unchanged.
 
-## Target architecture: coordinator / workers / verifier
+## Direction: Freefall is a front end for Hermes Agent
+
+Decided 2026-12-20. [Hermes Agent](https://hermesagent.com/docs) (Nous Research, MIT) already provides
+the agent engine this project had planned to build: subagents (`delegate_task`), browser, shell and
+files, background computer use through `cua-driver` (accessibility tree + screenshots on macOS,
+Windows and Linux), MCP connectors, memory, saved sessions and approval prompts. Freefall does not
+rebuild those. Freefall's job is the part Hermes lacks:
+
+- the floating **panel** with push-to-talk **voice** and spoken replies,
+- the click-through **overlay**: "in control" border, action ripples, and **Guide mode** pointers,
+- **supervision**: confirmation cards, Stop / hotkey / Esc, a live action log,
+- a **local-first** path that still works with a small vision model and no Hermes install.
 
 ```
-user ──▶ Coordinator ──plan──▶ Plan (steps, each with a success check)
-            │  delegates one step at a time to a Worker
-            ▼
-         Worker (screen | browser | accessibility | shell/files | connectors/MCP)
-            │  returns StepResult(status, summary, evidence)
-            ▼
-         Verifier ── independent check of the step's success criterion ──▶ Coordinator
-            │                                                              (next step, retry, replan,
-            ▼                                                               or ask the user)
-         Plan + memory files on disk (resume after crash / restart)
+panel / voice / overlay / CLI  ──emit/confirm──▶  Engine (one interface)
+                                                    ├─ LocalEngine: agent.Agent (single loop) or
+                                                    │   orchestrator.Coordinator (phase-1 PR, experimental)
+                                                    └─ HermesEngine: Hermes TUI gateway JSON-RPC
+                                                         prompt.submit / session.interrupt / approval
 ```
 
-Principles:
+Engine contract (what the UI already uses on `Agent`): `run(text)`, `stop()`, `reset()`,
+`set_mode()`, `info()`, `running`, `stop_event`, `mode`, plus `executor`/`capturer` where the panel
+needs them, driving the UI only through `emit(kind, data)` and `confirm(call, label)`.
 
-1. **The coordinator never acts.** It plans, picks a worker, reads results and verdicts, replans.
-   It has no action tools; enforce this in code, not only in its prompt.
-2. **Workers get narrow, self-contained jobs**: a goal, a success criterion, a step budget, and only
-   the context they need. A worker returns a structured `StepResult`; it never edits the plan.
-3. **The verifier is independent**: it sees the step's success criterion and fresh evidence
-   (a new screenshot, DOM query, file check, command output), not the worker's self-report.
-   A step only counts as done when the verifier says so.
-4. **Pick the most structured worker that can do the job**: shell/files > connectors > browser (DOM)
-   > accessibility (named controls) > screen (pixels). Screen is the fallback, not the default.
-5. **Everything resumable**: the plan, step states and a short memory of facts learned are written to
-   disk after every step, so a long task can resume.
-6. **One Stop for everything**: one `stop_event` is shared by the coordinator and all workers;
-   Esc / hotkey / Stop button / mouse takeover stop the whole task, not just the current worker.
-7. **The single-agent loop stays** as `mode = "do"` with `agent.orchestrate = false`, and as the
-   screen worker's engine. Default stays single-agent until the coordinator has proven itself.
+### Hermes integration facts (from the Hermes docs; verify against the installed version)
 
-Planned layout (create files as phases need them):
-
-```
-freefall/orchestrator/
-  coordinator.py   # plan / delegate / check / replan loop (no action tools)
-  plan.py          # Plan, Step, StepResult, Verdict dataclasses; JSON + Markdown persistence
-  memory.py        # task memory file (facts learned, decisions, user answers)
-  verifier.py      # independent per-step checks
-  workers/
-    base.py        # Worker protocol: run(step, ctx) -> StepResult
-    screen.py      # wraps agent.Agent with a narrowed goal and budget
-    browser.py     # phase 2: Playwright / Chrome DevTools, DOM instead of pixels
-    shell.py       # phase 2: commands and files, sandboxed and confirmed
-    a11y.py        # phase 3: AX (macOS) / UIA (Windows) / AT-SPI (Linux) clicks by name
-    mcp.py         # phase 4: MCP connectors
-```
-
-Task state lives in `<state dir>/tasks/<task-id>/` (`plan.json`, `plan.md`, `memory.md`, `log.jsonl`),
-where the state dir is next to the config dir from `config.config_dir()`. Screenshots are **not**
-written to disk unless `agent.save_screenshots = true`.
+- Recommended surface for a custom desktop UI: the **TUI gateway JSON-RPC**, over stdio or WebSocket
+  (`hermes gateway attach --json`). Methods: `session.create|resume|list|history`, `prompt.submit`,
+  `session.steer`, `session.interrupt` (with `hold_queue`), `client.capabilities`, `approval.respond`,
+  `clarify.respond`. Events: `message.delta|complete`, `tool.start|generating|complete`,
+  `gateway.ready`, `request.cancel`.
+- Approvals arrive as a server→client request `approval` {session_id, request_id, command,
+  description}; reply `{"choice": "once" | ...}`. Call `client.capabilities {"server_requests": true}`
+  after `gateway.ready`, or approvals are withdrawn. Answer unknown server requests with `-32601`.
+- Computer use: toolset `computer_use`; `hermes computer-use status|doctor|install`; approvals gate
+  click/type/drag/scroll/key/focus_app; `computer_use.permission_mode = standard|bounded`.
+  Background mode does not move the user's cursor, so "user moved the mouse" no longer means a
+  conflict: Stop and the hotkey stay the primary brakes.
+- The user's Mac has Hermes 0.22.4 (Homebrew) with config in `~/.hermes`; the docs describe 1.0.
+  Check method names against the installed version before relying on them.
 
 ## Phases (one branch and one pull request each)
 
 | # | Branch | Scope | Done when |
 |---|---|---|---|
-| 1 | `phase-1-coordinator` | Coordinator, plan/memory files, verifier, screen worker wrapping the existing loop; opt-in via `agent.orchestrate`; resume with `freefall run --resume <id>` | unit tests for plan/verifier/coordinator with a fake LLM; e2e scenario through the coordinator passes on Xvfb; old e2e still passes |
-| 2 | `phase-2-browser-shell` | Browser worker (Playwright, optional extra) and shell/files worker | worker unit tests; e2e against a local test page and a temp dir |
-| 3 | `phase-3-accessibility` | Accessibility worker for macOS / Windows / Linux | per-OS backends behind one interface; Linux AT-SPI tested in CI, mac/Win tested on real hardware |
-| 4 | `phase-4-parallel-connectors` | Parallel subagents for independent steps, MCP connectors | concurrency tests; no two workers share the mouse/keyboard |
+| 1 | `phase-1-coordinator` | (done, PR #2) Coordinator/verifier around the local loop: kept as the experimental offline engine | merged or parked |
+| H1 | `hermes-1-engine` | `Engine` interface; `HermesEngine` over the gateway: prompt, streamed text, tool events → action log, approvals → confirm card, Stop → `session.interrupt`; `--engine local|hermes`; doctor checks Hermes | unit tests against a fake gateway (stdio JSON-RPC, in `tests/e2e/`); real run on the Mac with a real model |
+| H2 | `hermes-2-overlay` | Overlay over Hermes: "in control" border during computer-use tools, ripples where coordinates are known, spoken replies | fake-gateway tests; real run on the Mac |
+| H3 | `hermes-3-guide` | Guide mode through Hermes: a small Hermes plugin with `point_at` / `highlight_box` / `wait_for_user` tools that call back into Freefall's overlay | plugin tests; real guided task on the Mac |
+| H4 | `hermes-4-sessions` | Session list/resume and steering from the panel (`session.list/resume`, `session.steer`) | tests; real resume after restart |
 
 Process for every phase:
 
-1. Write the plan for the phase (in the PR description or `docs/phases/phase-N.md`) **before** coding.
+1. Write the plan for the phase (in the PR description or `docs/phases/<branch>.md`) **before** coding.
 2. Split the work into narrow, independent jobs. Never have two people/agents edit `agent.py` at once.
 3. Keep every existing test passing; add tests for every new module.
 4. Review before merging, by a reviewer that sees only the diff and this file, not the author's notes.
 5. Test on a real machine with a real model before calling a phase done; Linux/Xvfb + fake model is
-   the floor, not the bar.
+   the floor, not the bar. Never run anything on the user's Mac without showing the exact command
+   and its effects first and getting their OK.
 
 ## Tests
 
@@ -134,9 +124,12 @@ Baseline on `main` before phase 1: 19 unit tests and 2 e2e scenarios pass (Linux
   stop and tell the user.
 - **The user can always stop it**: Esc, Ctrl+Alt+., Stop, mouse takeover, screen-corner abort must
   stop the coordinator and every worker within one step.
-- **Only one worker controls mouse/keyboard at a time**, even when other workers run in parallel.
-- **Shell worker**: runs with the user's permissions, so it confirms every command that is not on a
-  read-only allowlist, never runs with `sudo`, and has a timeout.
+- **Only one agent controls mouse/keyboard at a time**: never run the local loop and Hermes computer use together.
+- **Hermes approvals are the user's**: every `approval` request goes to the confirm card. Freefall
+  never answers one by itself, never enables `/yolo` or `permission_mode = unrestricted`, and treats
+  a closed panel or Stop as "deny".
+- **Secrets**: never read, print or store API keys from `~/.hermes` or elsewhere; pass keys only
+  through the environment, with the user's OK.
 - **No secrets in plan/memory/log files**; redact typed text that looks like a password or token.
 - Never type passwords or payment details unless the user gave them for that exact purpose.
 - With a local model, nothing leaves the machine. Any new network use (connectors, browser) must be
