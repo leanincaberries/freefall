@@ -108,6 +108,11 @@ def run_doctor(cfg: Config, skip_model: bool = False) -> int:
 
     print("Freefall doctor\n")
     print(f"Config: {cfg.path or '(defaults - run `freefall init` to create a config file)'}")
+    if str(cfg.agent.get("engine", "local")).lower() == "hermes":
+        problems = check_hermes(cfg)
+        print()
+        print("All good!" if problems == 0 else f"{problems} thing(s) to look at.")
+        return 0 if problems == 0 else 1
     try:
         llm = LLM(cfg)
     except Exception as e:  # noqa: BLE001
@@ -197,3 +202,65 @@ def run_doctor(cfg: Config, skip_model: bool = False) -> int:
     print()
     print("All good!" if problems == 0 else f"{problems} thing(s) to look at.")
     return 0 if problems == 0 else 1
+
+
+def check_hermes(cfg: Config) -> int:
+    """Checks for the Hermes engine. Starts `hermes acp` once to shake hands; calls no model."""
+    import subprocess
+
+    from .engines.acp import PROTOCOL_VERSION, ACPClient, ACPError, RPCError
+    from .engines.hermes import find_hermes
+
+    problems = 0
+
+    def line(mark: str, text: str) -> None:
+        print(f"  {mark} {text}")
+
+    print("\nHermes Agent (engine = hermes)")
+    path = find_hermes()
+    if not path:
+        line(BAD, "`hermes` is not on PATH. Install Hermes Agent: https://hermesagent.com/docs")
+        return 1
+    line(OK, f"found {path}")
+    try:
+        out = subprocess.run(["hermes", "--version"], capture_output=True, text=True, timeout=30).stdout
+        line(" ", (out.strip().splitlines() or ["(no version)"])[0])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        line(WARN, f"hermes --version failed: {e}")
+
+    def refuse(method: str, params: dict):
+        raise RPCError(-32601, f"{method} not supported")
+
+    h = cfg.data.get("hermes", {})
+    client = ACPClient(h.get("command") or "hermes acp", lambda m, p: None, refuse)
+    try:
+        t0 = time.time()
+        client.start()
+        init = client.request("initialize", {
+            "protocolVersion": PROTOCOL_VERSION,
+            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+            "clientInfo": {"name": "freefall-doctor", "version": "0"}}, timeout=60) or {}
+        agent = init.get("agentInfo") or {}
+        line(OK, f"ACP handshake in {time.time() - t0:.1f}s: {agent.get('name', 'agent')} "
+                 f"{agent.get('version', '')}, protocol {init.get('protocolVersion')}")
+        caps = init.get("agentCapabilities") or {}
+        if caps:
+            line(" ", "capabilities: " + ", ".join(sorted(k for k, v in caps.items() if v)))
+    except ACPError as e:
+        problems += 1
+        line(BAD, f"`{h.get('command') or 'hermes acp'}` did not answer the ACP handshake: {e}")
+    finally:
+        client.close()
+
+    try:
+        r = subprocess.run(["hermes", "computer-use", "status"], capture_output=True, text=True, timeout=60)
+        status = (r.stdout + r.stderr).strip()
+        if r.returncode == 0:
+            line(OK, "computer use: " + status.splitlines()[0] if status else "computer use: ok")
+        else:
+            problems += 1
+            line(WARN, "computer use not ready: " + " / ".join(status.splitlines()[:2]))
+            line(" ", "Hermes can't click or type until you run: hermes computer-use install")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        line(WARN, f"hermes computer-use status failed: {e}")
+    return problems

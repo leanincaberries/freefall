@@ -46,6 +46,12 @@ settle_delay = 0.35      # pause after acting before looking again
 confirm = "off"          # off | all  (ask before every action)
 pause_on_user_mouse = true
 type_via_clipboard = "auto"   # auto | always | never
+engine = "local"         # local = Freefall's own vision loop | hermes = Hermes Agent does the work
+
+[hermes]
+command = "hermes acp"   # how Freefall starts Hermes (Agent Client Protocol over stdio)
+cwd = "~"                # working directory for Hermes sessions
+turn_timeout = 900       # seconds before a request is cancelled
 
 [voice]
 stt = "local"            # local (faster-whisper) | api | off
@@ -70,6 +76,8 @@ def _add_model_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--coords", dest="coordinate_space", choices=["auto", "pixels", "norm1000", "norm1"])
     p.add_argument("--tool-mode", dest="tool_mode", choices=["auto", "native", "prompt"])
     p.add_argument("--mode", choices=["do", "guide"])
+    p.add_argument("--engine", choices=["local", "hermes"],
+                   help="local = Freefall's own vision loop; hermes = Hermes Agent does the work")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     apply_overrides(cfg, **{k: getattr(args, k, None) for k in (
         "provider", "model", "base_url", "api_key", "coordinate_space", "tool_mode", "mode",
-        "max_steps", "confirm")})
+        "max_steps", "confirm", "engine")})
 
     if args.cmd == "doctor":
         from .doctor import run_doctor
@@ -133,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
 
 # -- terminal mode -------------------------------------------------------------------------------
 def run_terminal(cfg, task: str) -> int:
-    from .agent import Agent
+    from .engines import make_engine
     from .llm import ToolCall
 
     dim, bold, red, reset = ("\033[2m", "\033[1m", "\033[31m", "\033[0m") if sys.stdout.isatty() else ("",) * 4
@@ -155,15 +163,22 @@ def run_terminal(cfg, task: str) -> int:
             print(f"{red}error: {data['text']}{reset}")
         elif kind == "done" and data.get("reason") in ("stopped", "paused"):
             print(f"{dim}{data['text']}{reset}")
+        elif kind == "plan":
+            for s in data.get("steps", []):
+                print(f"{dim}  [{'x' if s.get('status') == 'done' else ' '}] {s.get('goal', '')}{reset}")
 
     def confirm(call: ToolCall, label: str) -> str:
         ans = input(f"  allow {label}? [y]es / [n]o / [a]lways: ").strip().lower()
         return {"y": "yes", "yes": "yes", "a": "always", "always": "always"}.get(ans, "no")
 
-    agent = Agent(cfg, emit=emit, confirm=confirm)
+    agent = make_engine(cfg, emit=emit, confirm=confirm)
     info = agent.info()
-    print(f"{dim}{info['model']} @ {info['base_url']} | coords={info['coordinate_space']} | mode={info['mode']}"
-          f" | Ctrl+C stops{reset}")
+    if info.get("engine") == "hermes":
+        print(f"{dim}Hermes Agent via `{agent.command if isinstance(agent.command, str) else ' '.join(agent.command)}`"
+              f" | mode={info['mode']} | Ctrl+C stops{reset}")
+    else:
+        print(f"{dim}{info['model']} @ {info['base_url']} | coords={info['coordinate_space']} | mode={info['mode']}"
+              f" | Ctrl+C stops{reset}")
 
     def one(text: str) -> None:
         t = threading.Thread(target=agent.run, args=(text,), daemon=True)
@@ -178,6 +193,8 @@ def run_terminal(cfg, task: str) -> int:
 
     if task:
         one(task)
+        if hasattr(agent, "close"):
+            agent.close()
         return 0
     while True:
         try:
