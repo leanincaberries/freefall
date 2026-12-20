@@ -220,7 +220,11 @@ def run_terminal(cfg, task: str, resume: str | None = None) -> int:
                 print("No unfinished task to resume.")
                 return 1
             resume = latest.task_id
-        plan = agent.load(resume)
+        try:
+            plan = agent.load(resume)
+        except (FileNotFoundError, ValueError) as e:
+            print(f"Can't resume: {e}")
+            return 1
         print(f"{dim}resuming {plan.task_id}: {plan.request}{reset}")
         task = task or "Continue the task."
     info = agent.info()

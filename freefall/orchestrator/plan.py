@@ -106,19 +106,44 @@ class Plan:
         return "\n".join(lines) + "\n"
 
 
+_IRREVERSIBLE_WORDS = re.compile(
+    r"(?i)\b(send|sends|sent|email|reply|post|publish|tweet|buy|purchase|order|pay|checkout|check out|"
+    r"transfer|donate|subscribe|delete|remove|erase|trash|wipe|format|uninstall|overwrite|submit|sign up|"
+    r"book|reserve|cancel|unsubscribe|password|settings|account|permission)\b")
+
+
+def looks_irreversible(text: str) -> bool:
+    """Fail-closed backstop for the model's irreversible flag (weak models often omit it)."""
+    return bool(_IRREVERSIBLE_WORDS.search(text or ""))
+
+
+def normalise_steps(raw: Any) -> list[Any]:
+    """The model's steps as a list, whether it sent a list, a JSON string or one string."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = [raw]
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    return [d for d in raw if step_from_model(d, 0).goal]
+
+
 def step_from_model(d: Any, step_id: int) -> Step:
     """Build a Step from whatever shape the model produced."""
-    if isinstance(d, str):
-        return Step(id=step_id, goal=d.strip())
     if not isinstance(d, dict):
-        return Step(id=step_id, goal=str(d))
+        goal = str(d).strip()
+        return Step(id=step_id, goal=goal, irreversible=looks_irreversible(goal))
     goal = str(d.get("goal") or d.get("description") or d.get("task") or d.get("step") or "").strip()
     success = str(d.get("success") or d.get("success_criterion") or d.get("check") or "").strip()
     irr = d.get("irreversible", False)
     if isinstance(irr, str):
         irr = irr.strip().lower() in ("true", "yes", "1")
     worker = str(d.get("worker") or "screen").strip().lower()
-    return Step(id=step_id, goal=goal, success=success, worker=worker, irreversible=bool(irr))
+    return Step(id=step_id, goal=goal, success=success, worker=worker,
+                irreversible=bool(irr) or looks_irreversible(goal))
 
 
 # -- persistence -------------------------------------------------------------------------------------
@@ -133,11 +158,26 @@ def state_dir() -> Path:
     return config_dir()
 
 
-_SECRETISH = re.compile(r"(?i)(password|passwd|token|secret|api[_-]?key)\s*[:=]\s*\S+")
+_SECRETISH = re.compile(
+    r"(?i)\b(password|passwd|passcode|pin|token|secret|api[_-]?key|card number|cvv|cvc)"
+    r"(?:\s+is\s+|\s*[:=]\s*)['\"]?[^\s'\"]+['\"]?")
+_TYPE_INTO_SECRET = re.compile(
+    r"(?i)\btype\s+(['\"])[^'\"]+\1(?=[^.\n]*\b(password|passcode|pin|card|cvv|token)\b)")
 
 
 def redact(text: str) -> str:
+    text = _TYPE_INTO_SECRET.sub("type [redacted]", text)
     return _SECRETISH.sub(lambda m: m.group(1) + "=[redacted]", text)
+
+
+def _redacted(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return redact(obj)
+    if isinstance(obj, dict):
+        return {k: _redacted(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redacted(v) for v in obj]
+    return obj
 
 
 class TaskStore:
@@ -159,9 +199,9 @@ class TaskStore:
         d.mkdir(parents=True, exist_ok=True)
         plan.updated = time.time()
         tmp = d / "plan.json.tmp"
-        tmp.write_text(json.dumps(plan.to_dict(), indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(_redacted(plan.to_dict()), indent=2), encoding="utf-8")
         tmp.replace(d / "plan.json")  # atomic: a crash never leaves half a plan
-        (d / "plan.md").write_text(plan.to_markdown(), encoding="utf-8")
+        (d / "plan.md").write_text(redact(plan.to_markdown()), encoding="utf-8")
 
     def load(self, task_id: str) -> Plan:
         p = self.dir(task_id) / "plan.json"
@@ -173,7 +213,7 @@ class TaskStore:
         d = self.dir(task_id)
         d.mkdir(parents=True, exist_ok=True)
         rec = {"t": round(time.time(), 3), "event": event,
-               **{k: redact(v) if isinstance(v, str) else v for k, v in data.items()}}
+               **_redacted(data)}
         with open(d / "log.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
 

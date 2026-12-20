@@ -149,7 +149,8 @@ class Agent:
         saved_history, saved_mode = self.history, self.mode
         self.history, self.mode = [], "do"
         try:
-            text = self._run(goal, max_steps)
+            # keep the takeover baseline the coordinator set, so a mouse grab between steps is noticed
+            text = self._run(goal, max_steps, reset_baseline=False)
             return self.last_outcome, text
         finally:
             self.history, self.mode = saved_history, saved_mode
@@ -219,11 +220,12 @@ class Agent:
             return True
         return answer == "yes"
 
-    def _run(self, user_text: str, max_steps: int | None = None) -> str:
+    def _run(self, user_text: str, max_steps: int | None = None, reset_baseline: bool = True) -> str:
         tools = tools_for_mode(self.mode)
         known = {t["function"]["name"] for t in tools}
         self.executor.watch_mouse = bool(self.cfg.agent.get("pause_on_user_mouse", True)) and self.mode == "do"
-        self.executor.reset_baseline()
+        if reset_baseline:
+            self.executor.reset_baseline()
         max_steps = int(max_steps or self.cfg.agent.get("max_steps", 40))
         settle = float(self.cfg.agent.get("settle_delay", 0.35))
 

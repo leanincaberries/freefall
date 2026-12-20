@@ -129,6 +129,8 @@ def test_memory_and_redaction(tmp_path):
     m.add("Notes is open")
     assert "hunter2" not in (tmp_path / "memory.md").read_text()
     assert Memory(tmp_path / "memory.md").items == m.items and len(m.items) == 2
+    m.add("go faster", source="user")
+    assert m.render("user") == "- go faster" and "Notes is open" not in m.render("user")
     assert redact("api_key=sk-123 ok") == "api_key=[redacted] ok"
 
 
@@ -290,3 +292,125 @@ def test_screen_worker_maps_outcomes(outcome, status):
 
 def test_step_prompt_omits_empty_memory():
     assert "Known so far" not in step_prompt(Step(1, "g"), WorkerContext("r", "(nothing yet)"))
+
+
+# -- review follow-ups ---------------------------------------------------------------------------------------
+def test_coordinator_has_everything_the_panel_reads_from_agent(tmp_path):
+    import re as _re
+    from pathlib import Path
+
+    import freefall.ui.app as app_mod
+
+    used = set(_re.findall(r"self\.agent\.(\w+)", Path(app_mod.__file__).read_text()))
+    c, _ = make(tmp_path, FakeLLM())
+    missing = {a for a in used if not hasattr(c, a)}
+    assert not missing, f"Coordinator lacks {missing}"
+
+
+def test_secrets_never_reach_plan_files(tmp_path):
+    plan = call("make_plan", steps=[{"goal": "Type 'hunter2' into the password field", "success": "typed"}])
+    c, _ = make(tmp_path, FakeLLM(reply(plan)), FakeWorker(StepResult("finished", "entered password: hunter2")),
+                confirm=lambda tc, label: "yes")
+    c.run("log in, my password is hunter2")
+    d = next(tmp_path.iterdir())
+    for f in ("plan.json", "plan.md", "memory.md", "log.jsonl"):
+        assert "hunter2" not in (d / f).read_text(), f
+
+
+def test_unstructured_or_unflagged_risky_steps_still_ask():
+    assert step_from_model("Send the email to Bob", 1).irreversible
+    assert step_from_model({"goal": "Delete old.txt", "success": "gone", "irreversible": False}, 1).irreversible
+    assert not step_from_model({"goal": "Open Notes", "success": "open"}, 1).irreversible
+
+
+def test_model_that_tries_to_act_with_text_is_not_an_answer(tmp_path):
+    worker = FakeWorker()
+    llm = FakeLLM(reply(call("click", x=1, y=1), text="I'll click it"),
+                  reply(call("click", x=1, y=1), text="Clicking Calculator"))
+    c, _ = make(tmp_path, llm, worker)
+    c.run("open the calculator")
+    assert [s.goal for s, _ in worker.calls] == ["open the calculator"]
+
+
+def test_new_request_after_stop_starts_a_new_task(tmp_path):
+    llm = FakeLLM(reply(PLAN2), reply(call("answer", message="It's 3pm.")))
+    c, _ = make(tmp_path, llm, FakeWorker(Stopped()))
+    c.run("write hello in notes")
+    assert c.run("what time is it?") == "It's 3pm."
+    assert "make_plan" in llm.requests[1][1]  # planned fresh, not a replan of the stopped task
+
+
+def test_continue_after_stop_resumes(tmp_path):
+    llm = FakeLLM(reply(PLAN2), reply(call("revise_plan", steps=[{"goal": "Type hello", "success": "s"}])))
+    worker = FakeWorker(Stopped())
+    c, _ = make(tmp_path, llm, worker)
+    c.run("write hello in notes")
+    c.run("continue")
+    assert llm.requests[1][1][0] == "revise_plan"
+    assert [s.goal for s, _ in worker.calls] == ["Open Notes", "Type hello"]
+
+
+def test_stop_during_confirmation_is_a_stop(tmp_path):
+    plan = call("make_plan", steps=[{"goal": "Send it", "success": "sent", "irreversible": True}])
+    holder = {}
+
+    def confirm(tc, label):
+        holder["c"].stop()
+        return "no"
+
+    c, events = make(tmp_path, FakeLLM(reply(plan)), confirm=confirm)
+    holder["c"] = c
+    c.run("send")
+    assert events[-1][1]["reason"] == "stopped"
+
+
+def test_stop_during_verification_stops(tmp_path):
+    class StoppingVerifier:
+        def check(self, step, result):
+            raise Stopped()
+
+    c, events = make(tmp_path, FakeLLM(reply(PLAN2)), verifier=StoppingVerifier())
+    c.run("x")
+    assert events[-1][1]["reason"] == "stopped"
+
+
+def test_retried_irreversible_step_asks_again(tmp_path):
+    plan = call("make_plan", steps=[{"goal": "Send it", "success": "sent", "irreversible": True}])
+    asked = []
+    c, _ = make(tmp_path, FakeLLM(reply(plan)), verifier=FakeVerifier(False, True),
+                confirm=lambda tc, label: asked.append(label) or "yes")
+    c.run("send")
+    assert len(asked) == 2
+
+
+def test_replan_accepts_steps_as_json_string(tmp_path):
+    llm = FakeLLM(reply(call("make_plan", steps=[{"goal": "a", "success": "s"}])),
+                  reply(call("revise_plan", steps='[{"goal": "b", "success": "s"}]')))
+    worker = FakeWorker()
+    c, _ = make(tmp_path, llm, worker, FakeVerifier(False, False, True))
+    c.run("x")
+    assert worker.calls[-1][0].goal == "b"
+
+
+def test_agent_run_step_restores_state_and_reports_outcome(monkeypatch):
+    import types
+
+    import freefall.actions as actions
+    from freefall.agent import Agent
+
+    fake_pg = types.SimpleNamespace(FAILSAFE=True, PAUSE=0, position=lambda: (5, 5),
+                                    FailSafeException=RuntimeError)
+    monkeypatch.setattr(actions, "import_pyautogui", lambda: fake_pg)
+    llm = FakeLLM(reply(call("finish", message="opened it")))
+    stop = __import__("threading").Event()
+    agent = Agent(Config(), llm=llm, stop_event=stop)
+    monkeypatch.setattr(agent.capturer, "capture", lambda cursor=None: frame())
+    agent.history = [{"role": "user", "content": "earlier"}]
+    agent.mode = "guide"
+    assert agent.run_step("Open Notes", max_steps=3) == ("finish", "opened it")
+    assert agent.history == [{"role": "user", "content": "earlier"}] and agent.mode == "guide"
+    assert agent.stop_event is stop
+    assert "click" in llm.requests[0][1]  # ran with do-mode tools
+    stop.set()
+    with pytest.raises(Stopped):
+        agent.run_step("again")
