@@ -67,7 +67,13 @@ def choose_option(options: list[dict], answer: str) -> dict:
     return {"outcome": {"outcome": "cancelled"}}
 
 
+class _Stopping(Exception):
+    """Stop was pressed while Hermes was starting or answering."""
+
+
 class HermesEngine:
+    CANCEL_GRACE = 10.0  # seconds Hermes gets to wind down after a cancel before we kill it
+
     def __init__(
         self,
         cfg: Config,
@@ -93,9 +99,11 @@ class HermesEngine:
         self.session_id: str | None = None
         self.agent_info: dict = {}
         self.running = False
+        self._turn_open = False  # a session/prompt is in flight: only then are updates/permissions accepted
         self._text: list[str] = []
         self._tools: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._confirm_lock = threading.Lock()  # one confirm card at a time: one click answers one request
 
     # -- Agent-compatible API ------------------------------------------------------------------------------
     def set_mode(self, mode: str) -> None:
@@ -118,11 +126,15 @@ class HermesEngine:
                 "session": self.session_id}
 
     def close(self) -> None:
+        self._turn_open = False
         if self.client:
             self.client.close()
             self.client = None
+        self.session_id = None
 
     def run(self, user_text: str) -> str:
+        if self.running:
+            return "Still working on the last request."
         self.stop_event.clear()
         self.running = True
         final, reason = "", "done"
@@ -134,6 +146,8 @@ class HermesEngine:
                 self.emit("assistant", {"text": final})
             else:
                 final, reason = self._turn(user_text)
+        except _Stopping:
+            final, reason = "Stopped.", "stopped"
         except ACPError as e:
             reason, final = "error", f"Hermes: {e}"
             self.emit("error", {"text": final})
@@ -141,30 +155,43 @@ class HermesEngine:
             reason, final = "error", f"{type(e).__name__}: {e}"
             self.emit("error", {"text": final})
         finally:
+            self._turn_open = False  # late permission requests are now refused
             self.running = False
             self.emit("control", {"active": False})
             self.emit("done", {"text": final, "reason": reason})
         return final
 
     # -- ACP ---------------------------------------------------------------------------------------------------
+    def _wait(self, call, timeout: float) -> Any:
+        """Wait for a reply in short slices so Stop is noticed while Hermes starts up."""
+        end = time.time() + timeout
+        while not call.done():
+            if self.stop_event.is_set():
+                self.close()  # nothing is running yet that a cancel could wind down
+                raise _Stopping()
+            if time.time() > end:
+                raise ACPError(f"{call.method}: no answer from Hermes in {timeout:g}s")
+            time.sleep(0.05)
+        return call.result_or_raise(0)
+
     def _connect(self) -> None:
         if self.client and self.client.alive:
             return
         self.emit("status", {"text": "Starting Hermes..."})
         self.client = ACPClient(self.command, self._on_notification, self._on_request, cwd=self.cwd)
         self.client.start()
-        init = self.client.request("initialize", {
+        init = self._wait(self.client.request_async("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
             "clientInfo": {"name": "freefall", "title": "Freefall", "version": __version__},
-        }, timeout=60) or {}
+        }), 60) or {}
         self.agent_info = init.get("agentInfo") or {}
         self.session_id = None
 
     def _ensure_session(self) -> str:
         self._connect()
         if not self.session_id:
-            res = self.client.request("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=60) or {}
+            res = self._wait(self.client.request_async("session/new", {"cwd": self.cwd, "mcpServers": []}), 60) or {}
             self.session_id = res.get("sessionId")
             if not self.session_id:
                 raise ACPError("session/new returned no sessionId")
@@ -172,30 +199,39 @@ class HermesEngine:
 
     def _turn(self, text: str) -> tuple[str, str]:
         sid = self._ensure_session()
+        if self.stop_event.is_set():
+            raise _Stopping()
         with self._lock:
             self._text, self._tools = [], {}
+        self._turn_open = True
         self.emit("status", {"text": "Hermes is working..."})
         call = self.client.request_async("session/prompt", {
             "sessionId": sid, "prompt": [{"type": "text", "text": text}]})
         deadline = time.time() + self.turn_timeout
         cancelled_at = None
+        timed_out = False
         while not call.done():
             time.sleep(0.05)
+            if not timed_out and time.time() > deadline:
+                timed_out = True
+                self.stop_event.set()  # a timeout winds down exactly like Stop
             if self.stop_event.is_set() and cancelled_at is None:
+                self._turn_open = False  # refuse any permission asked from here on
                 self._cancel()
                 cancelled_at = time.time()
-            if cancelled_at and time.time() - cancelled_at > 10:
-                # Hermes didn't wind down: drop the process so nothing keeps acting.
-                self.close()
-                return "Stopped.", "stopped"
-            if time.time() > deadline:
-                self._cancel()
-                raise ACPError(f"no answer after {self.turn_timeout:g}s; cancelled")
+            if cancelled_at and time.time() - cancelled_at > self.CANCEL_GRACE:
+                self.close()  # Hermes didn't wind down: end it (and its children) so nothing keeps acting
+                break
+        self._turn_open = False
+        if timed_out:
+            raise ACPError(f"no answer after {self.turn_timeout:g}s, so I stopped it")
+        if self.stop_event.is_set():
+            return "Stopped.", "stopped"
         result = call.result_or_raise(0) or {}
         stop_reason = result.get("stopReason", "end_turn")
         with self._lock:
             reply = "".join(self._text).strip()
-        if stop_reason == "cancelled" or self.stop_event.is_set():
+        if stop_reason == "cancelled":
             return "Stopped.", "stopped"
         if stop_reason == "refusal":
             reply = reply or "Hermes declined this request."
@@ -213,9 +249,12 @@ class HermesEngine:
                 pass
 
     # -- agent → us --------------------------------------------------------------------------------------------
+    def _current(self, params: dict) -> bool:
+        return self._turn_open and params.get("sessionId") == self.session_id
+
     def _on_notification(self, method: str, params: dict) -> None:
-        if method != "session/update":
-            return
+        if method != "session/update" or not self._current(params):
+            return  # updates from an old session or after the turn ended are dropped
         u = params.get("update") or {}
         kind = u.get("sessionUpdate")
         if kind == "agent_message_chunk":
@@ -247,20 +286,30 @@ class HermesEngine:
         raise RPCError(METHOD_NOT_FOUND, f"{method} is not supported by Freefall")
 
     def _permission(self, params: dict) -> dict:
+        cancelled = {"outcome": {"outcome": "cancelled"}}
         options = params.get("options") or []
-        if self.stop_event.is_set() or self.confirm_cb is None:
-            return choose_option(options, "no")  # nobody to ask, or stopping: deny
-        label = permission_label(params)
-        tc = params.get("toolCall") or {}
-        call = ToolCall(id=str(tc.get("toolCallId", "perm")), name="hermes_permission",
-                        arguments=tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {})
-        self.emit("status", {"text": "Waiting for your OK"})
-        answer = self.confirm_cb(call, label)
-        if self.stop_event.is_set():
-            answer = "no"
-        self.emit("action", {"name": "permission", "label": label + ("" if answer in ("yes", "always")
-                                                                       else " (declined)")})
-        return choose_option(options, answer)
+        if self.confirm_cb is None:
+            return choose_option(options, "no")  # nobody to ask: deny
+        with self._confirm_lock:  # one card at a time, so one click answers exactly one request
+            # After a cancel (Stop, timeout) or outside the current turn, ACP wants "cancelled".
+            if self.stop_event.is_set() or not self._current(params):
+                return cancelled
+            label = permission_label(params)
+            tc = params.get("toolCall") or {}
+            call = ToolCall(id=str(tc.get("toolCallId", "perm")), name="hermes_permission",
+                            arguments=tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {})
+            self.emit("status", {"text": "Waiting for your OK"})
+            try:
+                answer = self.confirm_cb(call, label)
+            except Exception:  # noqa: BLE001 - a broken card is a "no"
+                return cancelled
+            if self.stop_event.is_set() or not self._current(params):
+                return cancelled
+            allowed = answer in ("yes", "always")
+            self.emit("action", {"name": "permission", "label": label + ("" if allowed else " (declined)")})
+            # "Always" from Freefall's card stays a one-time grant to Hermes: every later request
+            # still comes back to the user (Hermes approvals are the user's, per CLAUDE.md).
+            return choose_option(options, "yes" if allowed else "no")
 
 
 def find_hermes() -> str | None:

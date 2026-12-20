@@ -189,7 +189,7 @@ def run_terminal(cfg, task: str) -> int:
         except KeyboardInterrupt:
             print("\nstopping...")
             agent.stop()
-            t.join(10)
+            t.join()  # bounded: the engines wind down or kill what they started
 
     if task:
         one(task)

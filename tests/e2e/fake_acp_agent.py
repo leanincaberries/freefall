@@ -7,13 +7,22 @@ Speaks JSON-RPC 2.0 over stdio. Behaviour depends on the prompt text:
   "files"      -> asks the client to read a file (Freefall must refuse with -32601)
   "plan"       -> sends a plan update
   "fail"       -> a tool call that fails
+  "two"        -> two permission requests at the same time
+  "stubborn"   -> starts a child process, then ignores session/cancel (must be killed)
+  "late"       -> ends the turn, then asks for permission afterwards
+  "badid"      -> sends a response with an invalid id first, then replies normally
+Env: FAKE_ACP_LOG = file for JSON lines about what happened; FAKE_ACP_SLOW_INIT = seconds to stall
+initialize.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import threading
+import time
 
 lock = threading.Lock()
 pending: dict[int, dict] = {}
@@ -43,6 +52,22 @@ def ask(method: str, params: dict) -> dict:
     return pending.pop(rid, {})
 
 
+def log(**kw) -> None:
+    path = os.environ.get("FAKE_ACP_LOG")
+    if path:
+        with open(path, "a") as f:
+            f.write(json.dumps(kw) + "\n")
+
+
+def perm(sid: str, tid: str) -> str:
+    res = ask("session/request_permission", {
+        "sessionId": sid, "toolCall": {"toolCallId": tid, "title": f"Do {tid}"},
+        "options": [{"optionId": "ok1", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "no1", "name": "Reject", "kind": "reject_once"}]})
+    outcome = (res.get("result") or {}).get("outcome") or {}
+    return outcome.get("optionId") if outcome.get("outcome") == "selected" else "cancelled"
+
+
 def chunk(sid: str, text: str) -> None:
     update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 
@@ -70,6 +95,28 @@ def prompt(rid: int, params: dict) -> None:
         update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Long task", "status": "in_progress"})
         cancelled.wait(30)
         stop = "cancelled"
+    elif "two" in text:
+        got = {}
+        ts = [threading.Thread(target=lambda t=t: got.__setitem__(t, perm(sid, t))) for t in ("a", "b")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        chunk(sid, f"a={got['a']} b={got['b']}")
+    elif "stubborn" in text:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        log(child=child.pid)
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t9", "title": "Endless", "status": "in_progress"})
+        time.sleep(300)
+    elif "late" in text:
+        def later():
+            time.sleep(0.5)
+            log(late=perm(sid, "late"))
+        threading.Thread(target=later, daemon=True).start()
+        chunk(sid, "done early")
+    elif "badid" in text:
+        send({"jsonrpc": "2.0", "id": [rid], "result": {"stopReason": "end_turn"}})
+        chunk(sid, "still fine")
     elif "files" in text:
         res = ask("fs/read_text_file", {"sessionId": sid, "path": "/etc/hosts"})
         chunk(sid, f"fs_error={(res.get('error') or {}).get('code')}")
@@ -101,6 +148,7 @@ def main() -> None:
             continue
         m, p, rid = msg["method"], msg.get("params") or {}, msg.get("id")
         if m == "initialize":
+            time.sleep(float(os.environ.get("FAKE_ACP_SLOW_INIT", "0")))
             send({"jsonrpc": "2.0", "id": rid, "result": {
                 "protocolVersion": 1, "agentCapabilities": {"loadSession": True},
                 "agentInfo": {"name": "fake-hermes", "version": "0.0.1"}, "authMethods": []}})

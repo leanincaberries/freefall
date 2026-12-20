@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import signal
 import subprocess
+import sys
 import threading
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -54,9 +56,13 @@ class ACPClient:
     # -- lifecycle ----------------------------------------------------------------------------------------
     def start(self) -> None:
         try:
+            # Own process group: Ctrl+C in the terminal reaches Freefall (which cancels cleanly), not the
+            # agent, and close() can end everything the agent started (shells, drivers, subagents).
+            extra: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                                     if sys.platform == "win32" else {"start_new_session": True})
             self.proc = subprocess.Popen(
                 self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                cwd=self.cwd, env={**os.environ, **(self.env or {})}, bufsize=0,
+                cwd=self.cwd, env={**os.environ, **(self.env or {})}, bufsize=0, **extra,
             )
         except FileNotFoundError as e:
             raise ACPError(f"can't start {self.command[0]!r}: not found on PATH") from e
@@ -78,12 +84,23 @@ class ACPClient:
         try:
             p.wait(3)
         except subprocess.TimeoutExpired:
-            p.terminate()
+            self._signal(p, signal.SIGTERM)
             try:
                 p.wait(3)
             except subprocess.TimeoutExpired:
-                p.kill()
+                self._signal(p, getattr(signal, "SIGKILL", signal.SIGTERM))
+        self._signal(p, signal.SIGTERM)  # children of an agent that exited on its own
         self._fail_pending(ACPError("the agent closed"))
+
+    @staticmethod
+    def _signal(p: subprocess.Popen, sig: int) -> None:
+        try:
+            if sys.platform == "win32":
+                p.kill() if sig != signal.SIGTERM else p.terminate()
+            else:
+                os.killpg(p.pid, sig)  # the whole group: the agent and everything it started
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
     # -- calls -------------------------------------------------------------------------------------------------
     def request(self, method: str, params: dict, timeout: float | None = 60) -> Any:
@@ -119,33 +136,44 @@ class ACPClient:
 
     def _read_loop(self) -> None:
         proc = self.proc
-        for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # agents sometimes log to stdout; ignore non-JSON lines
-            if not isinstance(msg, dict):
-                continue
-            if "method" in msg and "id" in msg:
-                threading.Thread(target=self._serve, args=(msg,), daemon=True).start()
-            elif "method" in msg:
+        try:
+            for raw in proc.stdout:
                 try:
-                    self.on_notification(msg["method"], msg.get("params") or {})
-                except Exception:  # noqa: BLE001 - a UI bug must not kill the reader
-                    pass
-            elif "id" in msg:
-                with self._lock:
-                    fut = self._pending.pop(msg["id"], None)
-                if fut is not None and not fut.done():
-                    if "error" in msg:
-                        err = msg["error"] or {}
-                        fut.set_exception(RPCError(err.get("code", -1), str(err.get("message", "")), err.get("data")))
-                    else:
-                        fut.set_result(msg.get("result"))
-        self._fail_pending(ACPError(self._dead_message()))
+                    self._handle_line(raw)
+                except Exception:  # noqa: BLE001 - one bad message must not kill the reader
+                    continue
+        finally:
+            self._fail_pending(ACPError(self._dead_message()))
+
+    def _handle_line(self, raw: bytes) -> None:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line:
+            return
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            return  # agents sometimes log to stdout; ignore non-JSON lines
+        if not isinstance(msg, dict):
+            return
+        rid = msg.get("id")
+        if rid is not None and not isinstance(rid, (int, str)):
+            return  # JSON-RPC ids are numbers or strings
+        if "method" in msg and rid is not None:
+            threading.Thread(target=self._serve, args=(msg,), daemon=True).start()
+        elif "method" in msg:
+            try:
+                self.on_notification(msg["method"], msg.get("params") or {})
+            except Exception:  # noqa: BLE001 - a UI bug must not kill the reader
+                pass
+        elif rid is not None:
+            with self._lock:
+                fut = self._pending.pop(rid, None)
+            if fut is not None and not fut.done():
+                if "error" in msg:
+                    err = msg["error"] if isinstance(msg["error"], dict) else {}
+                    fut.set_exception(RPCError(err.get("code", -1), str(err.get("message", "")), err.get("data")))
+                else:
+                    fut.set_result(msg.get("result"))
 
     def _stderr_loop(self) -> None:
         proc = self.proc

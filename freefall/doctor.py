@@ -206,6 +206,7 @@ def run_doctor(cfg: Config, skip_model: bool = False) -> int:
 
 def check_hermes(cfg: Config) -> int:
     """Checks for the Hermes engine. Starts `hermes acp` once to shake hands; calls no model."""
+    import shlex
     import subprocess
 
     from .engines.acp import PROTOCOL_VERSION, ACPClient, ACPError, RPCError
@@ -217,13 +218,15 @@ def check_hermes(cfg: Config) -> int:
         print(f"  {mark} {text}")
 
     print("\nHermes Agent (engine = hermes)")
-    path = find_hermes()
+    h = cfg.data.get("hermes", {})
+    path = find_hermes() if (h.get("command") or "hermes acp").startswith("hermes") else "(custom command)"
     if not path:
         line(BAD, "`hermes` is not on PATH. Install Hermes Agent: https://hermesagent.com/docs")
         return 1
     line(OK, f"found {path}")
+    exe = shlex.split(h.get("command") or "hermes acp")[0]
     try:
-        out = subprocess.run(["hermes", "--version"], capture_output=True, text=True, timeout=30).stdout
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30).stdout
         line(" ", (out.strip().splitlines() or ["(no version)"])[0])
     except (OSError, subprocess.TimeoutExpired) as e:
         line(WARN, f"hermes --version failed: {e}")
@@ -231,7 +234,6 @@ def check_hermes(cfg: Config) -> int:
     def refuse(method: str, params: dict):
         raise RPCError(-32601, f"{method} not supported")
 
-    h = cfg.data.get("hermes", {})
     client = ACPClient(h.get("command") or "hermes acp", lambda m, p: None, refuse)
     try:
         t0 = time.time()
@@ -253,9 +255,9 @@ def check_hermes(cfg: Config) -> int:
         client.close()
 
     try:
-        r = subprocess.run(["hermes", "computer-use", "status"], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([exe, "computer-use", "status"], capture_output=True, text=True, timeout=60)
         status = (r.stdout + r.stderr).strip()
-        if r.returncode == 0:
+        if r.returncode == 0 and "not installed" not in status.lower():
             line(OK, "computer use: " + status.splitlines()[0] if status else "computer use: ok")
         else:
             problems += 1

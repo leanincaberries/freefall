@@ -14,8 +14,8 @@ upgrades. H1 uses ACP. The 1.0 TUI gateway can be added later behind the same `H
 | `session/update` `agent_message_chunk` | collected, emitted once as `assistant` (spoken once) |
 | `session/update` `tool_call` / `tool_call_update` (failed) | `action` log line / `action_result` error |
 | `session/update` `plan` | `plan` (panel note, terminal checklist) |
-| `session/request_permission` | the existing confirm card. yes → allow_once, always → allow_always, no / Stop / no UI → reject (never allow) |
-| Stop, Esc, hotkey | `session/cancel`. If Hermes hasn't wound down within 10 s, Freefall kills the process |
+| `session/request_permission` | the existing confirm card, one at a time. yes or always → allow_once (Freefall never grants Hermes a standing "always"); no or no UI → reject; after Stop, a timeout or outside the current turn → cancelled |
+| Stop, Esc, hotkey, timeout | `session/cancel`; during start-up the prompt is never sent. If Hermes hasn't wound down within 10 s, Freefall kills its whole process group (shells, drivers, subagents) |
 | `fs/*`, `terminal/*` client requests | refused with -32601 (not advertised), so Hermes uses its own tools |
 | ⟲ new conversation | the next request opens a new ACP session |
 
