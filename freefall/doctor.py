@@ -100,6 +100,30 @@ def calibrate(llm: LLM, configured_space: str) -> tuple[str | None, str]:
     return (hits[0] if hits else None), detail
 
 
+def mac_permissions() -> dict[str, bool | None]:
+    """Ask macOS (without prompting) whether this process may record the screen and control input.
+    None = could not tell."""
+    out: dict[str, bool | None] = {"screen": None, "accessibility": None}
+    if sys.platform != "darwin":
+        return out
+    import ctypes
+
+    try:
+        cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        out["screen"] = bool(cg.CGPreflightScreenCaptureAccess())
+    except (OSError, AttributeError):
+        pass
+    try:
+        ax = ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        ax.AXIsProcessTrusted.restype = ctypes.c_bool
+        out["accessibility"] = bool(ax.AXIsProcessTrusted())
+    except (OSError, AttributeError):
+        pass
+    return out
+
+
 def run_doctor(cfg: Config, skip_model: bool = False) -> int:
     problems = 0
 
@@ -127,7 +151,10 @@ def run_doctor(cfg: Config, skip_model: bool = False) -> int:
             if cfg.model.get("provider") == "ollama":
                 line(" ", f"run: ollama pull {llm.model}")
     else:
+        problems += 1
         line(WARN, "could not list models (server down, or it doesn't support /models)")
+
+    perms = mac_permissions()
 
     print("\nScreen")
     try:
@@ -140,7 +167,13 @@ def run_doctor(cfg: Config, skip_model: bool = False) -> int:
         line(OK, f"captured monitor {mon['width']}x{mon['height']} at ({mon['left']},{mon['top']}) "
                  f"-> model sees {frame.image.width}x{frame.image.height} in {(time.time() - t0) * 1000:.0f} ms")
         dark = sum(frame.image.convert("L").resize((32, 20)).tobytes()) == 0
-        if dark:
+        if perms["screen"] is False:
+            # macOS then returns only the wallpaper and menu bar, not a black image
+            problems += 1
+            line(WARN, "no Screen Recording permission: screenshots show only the wallpaper, no windows")
+            line(" ", "System Settings > Privacy & Security > Screen Recording: enable the app you run "
+                      "Freefall from, then quit and reopen it")
+        elif dark:
             problems += 1
             line(WARN, "screenshot is completely black")
             if sys.platform == "darwin":
@@ -157,7 +190,14 @@ def run_doctor(cfg: Config, skip_model: bool = False) -> int:
         pyautogui = import_pyautogui()
         pos = pyautogui.position()
         line(OK, f"mouse at {tuple(pos)}; pyautogui screen size {tuple(pyautogui.size())}")
-        if sys.platform == "darwin":
+        if perms["accessibility"] is False:
+            problems += 1
+            line(WARN, "no Accessibility permission: clicks and typing will be ignored silently")
+            line(" ", "System Settings > Privacy & Security > Accessibility: enable the app you run "
+                      "Freefall from, then quit and reopen it")
+        elif perms["accessibility"]:
+            line(OK, "Accessibility permission granted")
+        elif sys.platform == "darwin":
             line(" ", "macOS: also grant Accessibility permission, or clicks will be ignored silently")
         if sys.platform.startswith("linux"):
             import os

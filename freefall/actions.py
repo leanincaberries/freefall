@@ -95,18 +95,39 @@ def _num(v: Any) -> float:
     return float(str(v).strip().strip("()[]"))
 
 
+# Keys models use for a point or box. Qwen-VL grounding writes point_2d / bbox_2d.
+_XY_KEYS = ("coordinate", "coordinates", "point", "point_2d", "position", "coords", "xy", "center",
+            "location", "start_box", "bbox_2d", "bbox", "box")
+
+
+def _xy_from(v: Any) -> tuple[float, float] | None:
+    if isinstance(v, dict) and "x" in v and "y" in v:
+        return _num(v["x"]), _num(v["y"])
+    if isinstance(v, str):
+        v = [p for p in v.replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ")
+             .replace(",", " ").split() if p]
+    if isinstance(v, (list, tuple)) and len(v) == 1 and isinstance(v[0], (list, tuple, dict)):
+        return _xy_from(v[0])  # [[x, y]] or [{"x": .., "y": ..}]
+    if isinstance(v, (list, tuple)) and len(v) >= 2:
+        if len(v) == 4:  # a box: use its centre
+            return (_num(v[0]) + _num(v[2])) / 2, (_num(v[1]) + _num(v[3])) / 2
+        return _num(v[0]), _num(v[1])
+    return None
+
+
 def get_xy(args: dict, xk: str = "x", yk: str = "y") -> tuple[float, float]:
     if xk in args and yk in args:
         return _num(args[xk]), _num(args[yk])
-    for key in ("coordinate", "coordinates", "point", "position", "coords", "start_box"):
-        v = args.get(key)
-        if isinstance(v, str):
-            v = [p for p in v.replace("(", " ").replace(")", " ").replace(",", " ").split() if p]
-        if isinstance(v, (list, tuple)) and len(v) >= 2:
-            if len(v) == 4:  # a box: use its centre
-                return (_num(v[0]) + _num(v[2])) / 2, (_num(v[1]) + _num(v[3])) / 2
-            return _num(v[0]), _num(v[1])
-    raise ValueError(f"missing coordinates (expected {xk}, {yk})")
+    for key in _XY_KEYS:
+        if key in args:
+            try:
+                xy = _xy_from(args[key])
+            except (TypeError, ValueError):
+                xy = None
+            if xy is not None:
+                return xy
+    shown = str(args)
+    raise ValueError(f"missing coordinates (expected {xk}, {yk}); got {shown[:120]}")
 
 
 class Executor:
