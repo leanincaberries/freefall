@@ -9,7 +9,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from ..agent import Agent
+from ..engines import make_engine
 from ..config import Config
 from ..llm import ToolCall
 from . import native
@@ -46,7 +46,7 @@ class FreefallApp(QObject):
         self._confirm_answer = "no"
         self.worker: threading.Thread | None = None
 
-        self.agent = Agent(
+        self.agent = make_engine(
             cfg,
             emit=lambda kind, data: self.bridge.event.emit(kind, data),
             before_capture=self._before_capture,
@@ -68,7 +68,8 @@ class FreefallApp(QObject):
 
         # windows ----------------------------------------------------------------------------------------
         self.panel = Panel(
-            subtitle=f"{info['model']} · {provider} · {info['coordinate_space']}",
+            subtitle=("Hermes Agent · ACP" if info.get("engine") == "hermes"
+                      else f"{info['model']} · {provider} · {info['coordinate_space']}"),
             mode=self.agent.mode,
             stop_hint=self.stop_hint or "Esc",
             mic_tooltip=self.voice_problem,
@@ -126,7 +127,7 @@ class FreefallApp(QObject):
         """The QScreen that matches the monitor the agent captures."""
         app = QApplication.instance()
         try:
-            mon = self.agent.capturer.monitor()
+            mon = self.agent.capturer.monitor()  # no capturer (Hermes engine): primary screen
         except Exception:
             return app.primaryScreen()
         best, best_d = app.primaryScreen(), float("inf")
@@ -253,6 +254,9 @@ class FreefallApp(QObject):
             self.overlay.clear_annotations()
         elif kind == "ripple" and self.overlay:
             self.overlay.ripple(data)
+        elif kind == "plan":
+            p.add_message("note", "Plan:\n" + "\n".join(
+                f"{'✓' if st.get('status') == 'done' else '•'} {st.get('goal', '')}" for st in data.get("steps", [])))
         elif kind == "done":
             if data.get("reason") in ("stopped", "paused"):
                 p.add_message("note", data.get("text", ""))
@@ -302,7 +306,8 @@ class FreefallApp(QObject):
 
             def guarded(signal):
                 def fire():
-                    if not self.agent.executor.busy:  # ignore our own synthetic key presses
+                    ex = self.agent.executor
+                    if ex is None or not ex.busy:  # ignore our own synthetic key presses
                         signal.emit()
                 return fire
 
@@ -331,6 +336,8 @@ class FreefallApp(QObject):
 
     def _shutdown(self) -> None:
         self.agent.stop()
+        if hasattr(self.agent, "close"):
+            self.agent.close()  # end the Hermes process we started
         if self.hotkeys:
             try:
                 self.hotkeys.stop()

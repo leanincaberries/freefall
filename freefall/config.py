@@ -60,6 +60,12 @@ DEFAULTS: dict[str, Any] = {
         "confirm": "off",  # off | all
         "pause_on_user_mouse": True,  # stop if the user grabs the mouse
         "type_via_clipboard": "auto",  # auto | always | never
+        "engine": "local",  # local = Freefall's own vision loop | hermes = Hermes Agent over ACP
+    },
+    "hermes": {
+        "command": "hermes acp",  # how to start Hermes in ACP mode
+        "cwd": "~",  # working directory for Hermes sessions
+        "turn_timeout": 900,  # seconds before a request is cancelled
     },
     "voice": {
         "stt": "local",  # local | api | off
@@ -187,4 +193,6 @@ def apply_overrides(cfg: Config, **overrides: Any) -> Config:
         cfg.agent["max_steps"] = int(overrides["max_steps"])
     if overrides.get("confirm"):
         cfg.agent["confirm"] = overrides["confirm"]
+    if overrides.get("engine"):
+        cfg.agent["engine"] = overrides["engine"]
     return cfg

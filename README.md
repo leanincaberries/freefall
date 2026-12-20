@@ -114,6 +114,22 @@ freefall run                                  # interactive: /do, /guide, /reset
 freefall run --confirm all "clean up my desktop"   # approve each action
 ```
 
+### Hermes engine (experimental)
+
+If you use [Hermes Agent](https://hermesagent.com/docs), Freefall can be its front end: Hermes does the
+work with its own tools (computer use, browser, shell, subagents, MCP), and Freefall gives you the
+panel, voice, action log, confirmation cards and Stop. Every Hermes permission request becomes a
+Freefall confirmation, and Stop cancels the Hermes turn.
+
+```bash
+freefall --engine hermes                       # panel
+freefall run --engine hermes "summarise my open tabs"
+freefall doctor --engine hermes                # checks hermes, the ACP handshake, computer use
+```
+
+Or set `engine = "hermes"` under `[agent]`. Freefall talks to `hermes acp` (Agent Client Protocol).
+Guide mode still uses Freefall's own engine for now.
+
 ## Choosing a model
 
 Freefall needs a **vision** model that can **locate UI elements**. Good starting points:
