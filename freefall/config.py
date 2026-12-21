@@ -73,6 +73,7 @@ DEFAULTS: dict[str, Any] = {
         "command": "hermes acp",  # how to start Hermes in ACP mode
         "cwd": "~",  # working directory for Hermes sessions
         "turn_timeout": 900,  # seconds before a request is cancelled
+        "model": "",  # optional: model Hermes uses for Freefall's sessions (ACP session/set_model)
     },
     "voice": {
         "stt": "local",  # local | api | off

@@ -59,6 +59,7 @@ max_plan_steps = 25
 command = "hermes acp"   # how Freefall starts Hermes (Agent Client Protocol over stdio)
 cwd = "~"                # working directory for Hermes sessions
 turn_timeout = 900       # seconds before a request is cancelled
+# model = ""             # model Hermes uses for Freefall's sessions; empty = Hermes's own default
 
 [voice]
 stt = "local"            # local (faster-whisper) | api | off
@@ -224,9 +225,11 @@ def run_terminal(cfg, task: str, resume: str | None = None) -> int:
         cfg.agent["orchestrate"] = True
     agent = make_engine(cfg, emit=emit, confirm=confirm)
     info = agent.info()
+    hermes = getattr(agent, "hermes", None) or agent  # the coordinator keeps its Hermes engine in .hermes
     if info.get("engine") == "hermes":
-        print(f"{dim}Hermes Agent via `{agent.command if isinstance(agent.command, str) else ' '.join(agent.command)}`"
-              f" | mode={info['mode']} | Ctrl+C stops{reset}")
+        cmd = hermes.command if isinstance(hermes.command, str) else " ".join(hermes.command)
+        lead = f"Supervised: {info['model']} | " if info.get("orchestrate") else ""
+        print(f"{dim}{lead}Hermes Agent via `{cmd}` | mode={info['mode']} | Ctrl+C stops{reset}")
     else:
         print(f"{dim}{info['model']} @ {info['base_url']} | coords={info['coordinate_space']} | mode={info['mode']}"
               f" | Ctrl+C stops{reset}")

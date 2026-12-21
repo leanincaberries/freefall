@@ -102,6 +102,20 @@ class Coordinator:
         self.store = store or TaskStore()
         self.mode = cfg.agent.get("mode", "do")
         self.agent = None
+        self.hermes = None  # HermesEngine when Hermes does the steps
+        self._capturer = None
+        if (workers is None or capture is None) and str(cfg.agent.get("engine", "local")).lower() == "hermes":
+            # Hermes acts (with the user's approvals); Freefall only plans, looks and verifies.
+            from ..engines.hermes import HermesEngine
+            from ..screen import ScreenCapturer, resolve_coordinate_space
+            from .workers.hermes import HermesWorker
+
+            self.hermes = HermesEngine(cfg, emit=self.emit, confirm=confirm, stop_event=self.stop_event)
+            self.hermes.mode = self.mode
+            workers = workers or {"screen": HermesWorker(self.hermes)}
+            space = resolve_coordinate_space(cfg.model.get("coordinate_space", "auto"), self.llm.model)
+            self._capturer = ScreenCapturer(cfg.screen, space, before_capture, after_capture)
+            capture = capture or self._own_capture
         if workers is None or capture is None:
             from ..agent import Agent
             from .workers.screen import ScreenWorker
@@ -145,9 +159,12 @@ class Coordinator:
 
     def stop(self) -> None:
         self.stop_event.set()
+        if self.hermes:
+            self.hermes.stop()  # cancels the Hermes turn now, not at the next check
 
     def close(self) -> None:
-        """Nothing to shut down: workers run in-process."""
+        if self.hermes:
+            self.hermes.close()
 
     # The panel reads these from Agent (hotkey guard, overlay screen); delegate to the screen agent.
     @property
@@ -156,11 +173,14 @@ class Coordinator:
 
     @property
     def capturer(self):
-        return self.agent.capturer if self.agent else None
+        return self.agent.capturer if self.agent else self._capturer
 
     def info(self) -> dict[str, Any]:
-        base = self.agent.info() if self.agent else {"model": self.llm.model, "base_url": self.llm.base_url,
-                                                     "coordinate_space": "", "tool_mode": self.llm.tool_mode}
+        if self.hermes:
+            base = {**self.hermes.info(), "model": f"Hermes steps, {self.llm.model} plans and checks"}
+        else:
+            base = self.agent.info() if self.agent else {"model": self.llm.model, "base_url": self.llm.base_url,
+                                                         "coordinate_space": "", "tool_mode": self.llm.tool_mode}
         return {**base, "mode": self.mode, "orchestrate": True,
                 "task": self.plan.task_id if self.plan else None}
 
@@ -440,6 +460,10 @@ class Coordinator:
     def _log(self, event: str, **data: Any) -> None:
         if self.plan:
             self.store.log(self.plan.task_id, event, **data)
+
+    def _own_capture(self) -> Frame:
+        self._check_stop()
+        return self._capturer.capture()
 
     def _agent_capture(self) -> Frame:
         self._check_stop()

@@ -83,6 +83,7 @@ class HermesEngine:
         confirm: Confirm | None = None,
         *,
         command: list[str] | str | None = None,
+        stop_event: threading.Event | None = None,
     ):
         self.cfg = cfg
         h = cfg.data.get("hermes", {})
@@ -91,8 +92,9 @@ class HermesEngine:
         self.command = command or h.get("command") or "hermes acp"
         self.cwd = os.path.expanduser(h.get("cwd") or "~")
         self.turn_timeout = float(h.get("turn_timeout", 900))
+        self.model = str(h.get("model") or "").strip()  # set per session with session/set_model
         self.mode = cfg.agent.get("mode", "do")
-        self.stop_event = threading.Event()
+        self.stop_event = stop_event or threading.Event()
         self.executor = None  # Hermes acts through its own driver; nothing local injects input
         self.capturer = None
         self.client: ACPClient | None = None
@@ -101,6 +103,7 @@ class HermesEngine:
         self.running = False
         self._turn_open = False  # a session/prompt is in flight: only then are updates/permissions accepted
         self._text: list[str] = []
+        self._last_stop_reason = ""
         self._tools: dict[str, str] = {}
         self._lock = threading.Lock()
         self._confirm_lock = threading.Lock()  # one confirm card at a time: one click answers one request
@@ -161,6 +164,26 @@ class HermesEngine:
             self.emit("done", {"text": final, "reason": reason})
         return final
 
+    def run_step(self, prompt: str) -> tuple[str, str]:
+        """One supervised step in a fresh Hermes session: (outcome, reply).
+
+        outcome is "finished", "failed" (refusal or a Hermes limit) or "stopped". Used by HermesWorker;
+        the caller owns the "control"/"done" events. Errors raise ACPError.
+        """
+        if self.mode != "do":
+            raise ACPError("supervised steps run in Do mode only")
+        self.session_id = None  # a short context per step suits small models
+        self._last_stop_reason = ""
+        try:
+            reply, reason = self._turn(prompt)
+        except _Stopping:
+            return "stopped", "Stopped."
+        if reason == "stopped":
+            return "stopped", reply
+        if self._last_stop_reason in ("refusal", "max_tokens", "max_turn_requests"):
+            return "failed", reply
+        return "finished", reply
+
     # -- ACP ---------------------------------------------------------------------------------------------------
     def _wait(self, call, timeout: float) -> Any:
         """Wait for a reply in short slices so Stop is noticed while Hermes starts up."""
@@ -192,9 +215,16 @@ class HermesEngine:
         self._connect()
         if not self.session_id:
             res = self._wait(self.client.request_async("session/new", {"cwd": self.cwd, "mcpServers": []}), 60) or {}
-            self.session_id = res.get("sessionId")
-            if not self.session_id:
+            sid = res.get("sessionId")
+            if not sid:
                 raise ACPError("session/new returned no sessionId")
+            if self.model:
+                try:
+                    self._wait(self.client.request_async(
+                        "session/set_model", {"sessionId": sid, "modelId": self.model}), 60)
+                except ACPError as e:  # running on another model would make the run meaningless
+                    raise ACPError(f"Hermes would not switch to model {self.model!r}: {e}") from e
+            self.session_id = sid
         return self.session_id
 
     def _turn(self, text: str) -> tuple[str, str]:
@@ -229,6 +259,7 @@ class HermesEngine:
             return "Stopped.", "stopped"
         result = call.result_or_raise(0) or {}
         stop_reason = result.get("stopReason", "end_turn")
+        self._last_stop_reason = stop_reason
         with self._lock:
             reply = "".join(self._text).strip()
         if stop_reason == "cancelled":
