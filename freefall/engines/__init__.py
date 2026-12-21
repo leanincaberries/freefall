@@ -12,6 +12,10 @@ def make_engine(cfg, **kwargs):
         return HermesEngine(cfg, **kwargs)
     if engine != "local":
         raise ValueError(f"unknown engine {engine!r} (local | hermes)")
+    if cfg.agent.get("orchestrate"):
+        from ..orchestrator.coordinator import Coordinator  # same API as Agent
+
+        return Coordinator(cfg, **kwargs)
     from ..agent import Agent
 
     return Agent(cfg, **kwargs)

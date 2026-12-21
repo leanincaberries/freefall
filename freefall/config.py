@@ -61,6 +61,13 @@ DEFAULTS: dict[str, Any] = {
         "pause_on_user_mouse": True,  # stop if the user grabs the mouse
         "type_via_clipboard": "auto",  # auto | always | never
         "engine": "local",  # local = Freefall's own vision loop | hermes = Hermes Agent over ACP
+        # Coordinator / worker / verifier mode (do mode only; see CLAUDE.md)
+        "orchestrate": False,
+        "verify": True,  # check every step against a fresh screenshot
+        "step_budget": 15,  # model turns a worker gets for one step
+        "step_retries": 1,  # retries of a failed step before replanning
+        "max_replans": 3,
+        "max_plan_steps": 25,  # step attempts per request before asking the user
     },
     "hermes": {
         "command": "hermes acp",  # how to start Hermes in ACP mode
@@ -195,4 +202,6 @@ def apply_overrides(cfg: Config, **overrides: Any) -> Config:
         cfg.agent["confirm"] = overrides["confirm"]
     if overrides.get("engine"):
         cfg.agent["engine"] = overrides["engine"]
+    if overrides.get("orchestrate"):
+        cfg.agent["orchestrate"] = True
     return cfg

@@ -114,6 +114,19 @@ class Handler(BaseHTTPRequestHandler):
             return round(x / img.width * 1000), round(y / img.height * 1000)
         return round(x), round(y)
 
+    @staticmethod
+    def has_text_in_green(img) -> bool:
+        """Dark (text) pixels inside the green field's bounding box."""
+        px = img.convert("RGB").load()
+        greens = [(x, y) for y in range(0, img.height, 2) for x in range(0, img.width, 2)
+                  if px[x, y][1] > 200 and px[x, y][0] < 80 and px[x, y][2] < 80]
+        if not greens:
+            return False
+        x1, x2 = min(p[0] for p in greens), max(p[0] for p in greens)
+        y1, y2 = min(p[1] for p in greens), max(p[1] for p in greens)
+        dark = sum(1 for y in range(y1, y2) for x in range(x1, x2) if sum(px[x, y]) < 200)
+        return dark > 10
+
     def decide(self, messages, tool_names=()):
         """Tiny scripted 'policy' driven by what it sees in the screenshot.
 
@@ -126,11 +139,43 @@ class Handler(BaseHTTPRequestHandler):
             c = m.get("content")
             return c[0].get("text", "") if isinstance(c, list) and c else (c or "")
 
+        system = text_of(messages[0]) if messages and messages[0]["role"] == "system" else ""
+        if "coordinator of Freefall" in system:  # coordinator mode: the planner
+            if "make_plan" in tool_names:
+                return [("make_plan", {"steps": [
+                    {"goal": "Type hello freefall into the green field",
+                     "success": "the green field contains text"},
+                    {"goal": "Press the red button", "success": "the red button has been pressed"},
+                ]})], ""
+            return [("finish", {"message": "All done."})], ""
+        if "You are the verifier" in system:
+            step_text = text_of(messages[-1])
+            passed, reason = True, "looks done"
+            if "green field" in step_text:
+                passed = self.has_text_in_green(img)
+                reason = "the field has text" if passed else "the field is empty"
+            return [("verdict", {"passed": passed, "reason": reason})], ""
+
         # the current request = last user message that isn't an automatic screenshot/results turn
         start = max(i for i, m in enumerate(messages) if m["role"] == "user"
                     and not text_of(m).startswith(("Here is the screen", "Results:", "Tool results:")))
         steps_done = sum(1 for m in messages[start:] if m["role"] == "assistant")
-        if "Settings button" in text_of(messages[start]):  # `freefall doctor` calibration
+        request = text_of(messages[start])
+        if request.startswith("Do this one step"):  # coordinator mode: a screen worker step
+            if steps_done > 0:
+                return [("finish", {"message": "Done with this step."})], ""
+            if "green field" in request.split("\n", 1)[0]:
+                green = centroid(img, (0, 255, 0))
+                if not green:
+                    return [], "I can't find the green field."
+                x, y = self.to_space(img, green)
+                return [("click", {"x": x, "y": y}), ("type_text", {"text": "hello freefall"})], ""
+            red = centroid(img, (255, 0, 0))
+            if not red:
+                return [], "I can't find the red button."
+            x, y = self.to_space(img, red)
+            return [("click", {"x": x, "y": y})], ""
+        if "Settings button" in request:  # `freefall doctor` calibration
             blue = centroid(img, (60, 110, 240), tol=30)
             x, y = self.to_space(img, blue)
             return [("click", {"x": x, "y": y})], ""
