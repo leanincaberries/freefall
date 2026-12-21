@@ -32,30 +32,34 @@ The UI contract is the `emit(kind, data)` callback (`status`, `assistant`, `acti
 **Anything new must keep driving the UI through these**, so the panel, overlay, voice and terminal mode
 keep working unchanged.
 
-## Direction: Freefall is a front end for Hermes Agent
+## Direction: Freefall is a Hermes plugin
 
-Decided 2026-12-20. [Hermes Agent](https://hermesagent.com/docs) (Nous Research, MIT) already provides
-the agent engine this project had planned to build: subagents (`delegate_task`), browser, shell and
-files, background computer use through `cua-driver` (accessibility tree + screenshots on macOS,
-Windows and Linux), MCP connectors, memory, saved sessions and approval prompts. Freefall does not
-rebuild those. Freefall's job is the part Hermes lacks:
+Decided 2026-12-20, replacing the earlier "front end for Hermes" plan the same day. Hermes Agent 1.0
+([docs](https://hermesagent.com/docs), Nous Research, MIT) ships its own desktop app with an overlay,
+voice, approval cards and local models, so Freefall no longer builds a panel, voice or approval UI.
+Freefall fills two gaps, as Hermes plugins plus small helpers:
 
-- the floating **panel** with push-to-talk **voice** and spoken replies,
-- the click-through **overlay**: "in control" border, action ripples, and **Guide mode** pointers,
-- **supervision**: confirmation cards, Stop / hotkey / Esc, a live action log,
-- a **local-first** path that still works with a small vision model and no Hermes install.
+1. **Guide mode on macOS (then Linux)**: Hermes points at where to click; the user clicks. The only
+   existing Guide plugin, the third-party `screen-overlay`, is Windows-only. Ours is
+   `hermes_plugins/freefall_guide/` (tool names `guide_*`, toolset `freefall_guide`), drawing through
+   the `freefall guide` overlay helper. Decided: our own plugin, with action names kept compatible with
+   `screen-overlay` where they mean the same thing.
+2. **Supervised work on small local models**: the phase-1 coordinator/verifier, first as an outer loop
+   over ACP (`freefall/engines/acp.py`), later inside the plugin through Hermes hooks.
 
 ```
-panel / voice / overlay / CLI  ──emit/confirm──▶  Engine (one interface)
-                                                    ├─ LocalEngine: agent.Agent (single loop) or
-                                                    │   orchestrator.Coordinator (phase-1 PR, experimental)
-                                                    └─ HermesEngine: Hermes TUI gateway JSON-RPC
-                                                         prompt.submit / session.interrupt / approval
+Hermes (desktop app / CLI / ACP)
+  ├─ plugin freefall-guide (Hermes's Python, stdlib only) ──JSON line, Unix socket──▶ `freefall guide`
+  │     guide_point_at / guide_highlight_box / guide_clear / guide_status            (Qt overlay, draw-only)
+  └─ ACP ◀── Freefall supervisor (coordinator + verifier, phase-1 code)   [plugin-2]
 ```
 
-Engine contract (what the UI already uses on `Agent`): `run(text)`, `stop()`, `reset()`,
-`set_mode()`, `info()`, `running`, `stop_event`, `mode`, plus `executor`/`capturer` where the panel
-needs them, driving the UI only through `emit(kind, data)` and `confirm(call, label)`.
+- The plugin runs inside Hermes's own Python: **standard library only**, never `import freefall`.
+- The socket is `~/.freefall/guide.sock` (or `$FREEFALL_GUIDE_SOCKET`), in a 0700 directory, mode 0600.
+- The helper validates every request (`freefall/guide/protocol.py`). There is no operation that moves
+  the mouse, clicks or types, and none may be added to the Guide protocol.
+- The panel, `Engine`/`HermesEngine` and local `Agent` stay in the repo for now (the offline path and
+  the ACP client are reused); no new features go into the panel.
 
 ### Hermes integration facts (from the Hermes docs; verify against the installed version)
 
@@ -78,11 +82,12 @@ needs them, driving the UI only through `emit(kind, data)` and `confirm(call, la
 
 | # | Branch | Scope | Done when |
 |---|---|---|---|
-| 1 | `phase-1-coordinator` | (done, PR #2) Coordinator/verifier around the local loop: kept as the experimental offline engine | merged or parked |
-| H1 | `hermes-1-engine` | `Engine` interface; `HermesEngine` over the gateway: prompt, streamed text, tool events → action log, approvals → confirm card, Stop → `session.interrupt`; `--engine local|hermes`; doctor checks Hermes | unit tests against a fake gateway (stdio JSON-RPC, in `tests/e2e/`); real run on the Mac with a real model |
-| H2 | `hermes-2-overlay` | Overlay over Hermes: "in control" border during computer-use tools, ripples where coordinates are known, spoken replies | fake-gateway tests; real run on the Mac |
-| H3 | `hermes-3-guide` | Guide mode through Hermes: a small Hermes plugin with `point_at` / `highlight_box` / `wait_for_user` tools that call back into Freefall's overlay | plugin tests; real guided task on the Mac |
-| H4 | `hermes-4-sessions` | Session list/resume and steering from the panel (`session.list/resume`, `session.steer`) | tests; real resume after restart |
+| 1 | `phase-1-coordinator` | (done, PR #2) Coordinator/verifier around the local loop; code moves into P2 | carried into P2 |
+| H1 | `hermes-1-engine` | (done, PR #4) `HermesEngine` and `ACPClient` over `hermes acp`; the client is reused by P2 | carried into P2 |
+| P0 | `plugin-0-scaffold` | `freefall-guide` plugin skeleton (point, box, clear, status), `freefall guide` overlay helper, socket protocol, this file | unit tests; `hermes plugins validate` and a pointer drawn on the Mac |
+| P1 | `plugin-1-guide-mac` | Targets by accessibility name (via cua-driver or AX), `show_steps`, `wait_for_user` (AX focus polling, screenshot diff fallback; no input monitoring) | tests; a real guided task on the Mac |
+| P2 | `plugin-2-supervisor` | Coordinator/verifier over ACP, then inside the plugin via `pre_llm_call` / `post_tool_call` / `pre_verify`; `/supervise` command | tests incl. fake-model e2e; a 3-step task on qwen3-vl-30b that plain Hermes on the same model fails |
+| P3 | `plugin-3-guide-linux` | Optional: Guide targets through AT-SPI on Linux | tests; real run on Linux |
 
 Process for every phase:
 
@@ -125,7 +130,8 @@ Baseline on `main` before phase 1: 19 unit tests and 2 e2e scenarios pass (Linux
 - **The user can always stop it**: Esc, Ctrl+Alt+., Stop, mouse takeover, screen-corner abort must
   stop the coordinator and every worker within one step.
 - **Only one agent controls mouse/keyboard at a time**: never run the local loop and Hermes computer use together.
-- **Hermes approvals are the user's**: every `approval` request goes to the confirm card. Freefall
+- **Hermes approvals are the user's**: no Freefall plugin hook ever returns an approve directive
+  (`pre_tool_call`) or answers an approval; every `approval` request goes to the user. Freefall
   never answers one by itself, never enables `/yolo` or `permission_mode = unrestricted`, and treats
   a closed panel or Stop as "deny".
 - **Secrets**: never read, print or store API keys from `~/.hermes` or elsewhere; pass keys only

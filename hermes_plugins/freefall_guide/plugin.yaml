@@ -1,0 +1,17 @@
+# Hermes plugin manifest. Copy this folder to ~/.hermes/plugins/freefall_guide/ and run
+# `hermes plugins enable freefall-guide`. It needs the Freefall overlay helper running: `freefall guide`.
+name: freefall-guide
+version: 0.1.0
+manifest_version: 2
+description: >-
+  Guide mode for macOS and Linux. Hermes points at where you should click and you do the
+  clicking. These tools only draw; they never move the mouse, click or type.
+author: Freefall contributors
+license: MIT
+homepage: https://github.com/leanincaberries/freefall
+provides_tools:
+  - guide_point_at
+  - guide_highlight_box
+  - guide_clear
+  - guide_status
+provides_hooks: []

@@ -193,6 +193,22 @@ python tests/e2e/run_e2e.py         # Linux + Xvfb: real input into a real windo
 `tests/e2e/fake_model.py` is a scripted OpenAI-compatible "model" that finds UI elements by colour in the
 screenshots it receives, which is handy for exercising the full pipeline without a GPU.
 
+## Guide mode as a Hermes plugin (experimental)
+
+Freefall is becoming a plugin for [Hermes Agent](https://hermesagent.com/docs). The first piece is
+Guide mode: Hermes points at where you should click, and you do the clicking.
+
+```bash
+freefall guide                                   # shows the draw-only overlay
+cp -R hermes_plugins/freefall_guide ~/.hermes/plugins/
+hermes plugins enable freefall-guide
+```
+
+Then ask Hermes something like "show me where to turn on Night Shift". The plugin's tools
+(`guide_point_at`, `guide_highlight_box`, `guide_clear`, `guide_status`) only draw. They never move the
+mouse, click or type. They talk to the overlay over a socket only your user can open
+(`~/.freefall/guide.sock`). macOS and Linux only for now.
+
 ## Status and roadmap
 
 Early (0.1). The agent loop, input control, overlay, panel, stop/takeover and JSON fallback are tested
