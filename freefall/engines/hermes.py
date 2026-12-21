@@ -103,6 +103,8 @@ class HermesEngine:
         self.running = False
         self._turn_open = False  # a session/prompt is in flight: only then are updates/permissions accepted
         self._text: list[str] = []
+        self._calls: list[dict] = []  # tool calls Hermes made in the current turn (title, kind, action)
+        self.last_calls: list[dict] = []  # ... and in the last finished turn
         self._last_stop_reason = ""
         self._tools: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -236,7 +238,7 @@ class HermesEngine:
         if self.stop_event.is_set():
             raise _Stopping()
         with self._lock:
-            self._text, self._tools = [], {}
+            self._text, self._tools, self._calls = [], {}, []
         self._turn_open = True
         self.emit("status", {"text": "Hermes is working..."})
         call = self.client.request_async("session/prompt", {
@@ -264,6 +266,8 @@ class HermesEngine:
         result = call.result_or_raise(0) or {}
         stop_reason = result.get("stopReason", "end_turn")
         self._last_stop_reason = stop_reason
+        with self._lock:
+            self.last_calls = list(self._calls)
         with self._lock:
             reply = "".join(self._text).strip()
         if stop_reason == "cancelled":
@@ -300,6 +304,10 @@ class HermesEngine:
             tid = str(u.get("toolCallId", ""))
             title = str(u.get("title") or u.get("kind") or "tool")
             self._tools[tid] = title
+            raw = u.get("rawInput") if isinstance(u.get("rawInput"), dict) else {}
+            with self._lock:
+                self._calls.append({"title": title, "kind": str(u.get("kind") or ""),
+                                    "action": str(raw.get("action") or "")})
             self.emit("action", {"name": u.get("kind") or "tool", "label": title})
             self.emit("status", {"text": title})
         elif kind == "tool_call_update":

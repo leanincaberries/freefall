@@ -15,6 +15,7 @@ Speaks JSON-RPC 2.0 over stdio. Behaviour depends on the prompt text:
   "refuseme"   -> ends the turn with stopReason=refusal
   "selfcancel" -> ends the turn with stopReason=cancelled without a session/cancel
   "whichmodel" -> replies with the model set by session/set_model (or "default")
+  "fakeclaim"  -> only captures the screen, then claims "I clicked the Calculator icon."
 session/set_model accepts any model except "no-such-model".
 Env: FAKE_ACP_LOG = file for JSON lines about what happened; FAKE_ACP_SLOW_INIT = seconds to stall
 initialize.
@@ -125,6 +126,11 @@ def prompt(rid: int, params: dict) -> None:
     elif "badid" in text:
         send({"jsonrpc": "2.0", "id": [rid], "result": {"stopReason": "end_turn"}})
         chunk(sid, "still fine")
+    elif "fakeclaim" in text:
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t4", "title": "computer_use", "kind": "other",
+                     "status": "pending", "rawInput": {"action": "capture", "mode": "som"}})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t4", "status": "completed"})
+        chunk(sid, "I clicked the Calculator icon.")
     elif "askme" in text:
         chunk(sid, "I looked.\nQUESTION: Which file?")
     elif "selfcancel" in text:

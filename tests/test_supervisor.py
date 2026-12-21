@@ -17,7 +17,7 @@ from freefall.engines.hermes import HermesEngine
 from freefall.orchestrator.coordinator import Coordinator
 from freefall.orchestrator.plan import Step, TaskStore
 from freefall.orchestrator.workers.base import WorkerContext
-from freefall.orchestrator.workers.hermes import HermesWorker, hermes_step_prompt
+from freefall.orchestrator.workers.hermes import HermesWorker, acted, hermes_step_prompt
 
 from test_orchestrator import FakeLLM, FakeVerifier, call, frame, reply
 
@@ -96,7 +96,7 @@ def test_step_prompt_is_narrow_and_treats_screen_text_as_data():
     assert "it was hidden" in p and "QUESTION:" in p
     # Hermes 1.0.8 refuses clicks before a capture in the same session; name the call and valid modes
     assert 'action "capture"' in p and 'mode "som"' in p and '"ax"' in p
-    assert p.index("FIRST call") < p.index("QUESTION:")
+    assert p.index("computer_use") < p.index("QUESTION:")
 
 
 # -- end to end with the scripted Hermes -------------------------------------------------------------------
@@ -267,3 +267,28 @@ def test_opening_settings_is_not_irreversible_but_changing_them_is():
     assert looks_irreversible("Turn off Wi-Fi in Settings")
     assert looks_irreversible("Enable location permission for Maps")
     assert looks_irreversible("Delete the file")
+
+
+def test_a_claimed_click_without_an_action_call_is_a_failed_step(supervised):
+    verifier = FakeVerifier()
+    llm = FakeLLM(plan("fakeclaim open Calculator"), reply(call("finish", message="Gave up.")))
+    c, events = supervised(llm, verifier=verifier)
+    c.run("open Calculator")
+    assert verifier.checked == []  # caught from the tool calls, before any screenshot check
+    failed = [d for k, d in events if k == "verdict" and not d["passed"]]
+    assert failed and "made no action call" in failed[0]["reason"] and "capture" in failed[0]["reason"]
+
+
+def test_acted_ignores_observation_calls():
+    assert not acted([])
+    assert not acted([{"title": "computer_use", "kind": "other", "action": "capture"}])
+    assert not acted([{"title": "Take screenshot", "kind": "other", "action": ""}])
+    assert not acted([{"title": "tool_search", "kind": "search", "action": ""}])
+    assert acted([{"title": "computer_use", "kind": "other", "action": "capture"},
+                  {"title": "computer_use", "kind": "other", "action": "click"}])
+    assert acted([{"title": "computer_use", "kind": "other", "action": "focus_app"}])
+
+
+def test_step_prompt_opens_apps_directly_and_captures_that_app():
+    p = hermes_step_prompt(Step(1, "Open Calculator"), WorkerContext(request="r", memory=""))
+    assert "focus_app" in p and "Dock" in p and "app set to" in p

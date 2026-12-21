@@ -22,11 +22,15 @@ QUESTION = "QUESTION:"
 # ("No active window - call capture() first"), and every step runs in a fresh session. Small models skip
 # vague advice and guess argument values, so spell out the call and the valid modes.
 CAPTURE_FIRST = (
-    "Use the computer_use tool (search your tools for it if it isn't listed). Your FIRST call must be "
-    "computer_use with action \"capture\" and mode \"som\" (valid modes: \"som\", \"vision\", \"ax\"); "
-    "clicks fail until a capture has picked the window. Capture again after anything changes the screen. "
-    "If a tool call returns an error, read it, correct the arguments and try again (up to 3 times) before "
-    "giving up.")
+    "Use the computer_use tool (search your tools for it if it isn't listed). How it works:\n"
+    "- To open or bring an app to the front, call computer_use with action \"focus_app\" and app set to the "
+    "app's name (for example \"Calculator\"). Don't hunt for it in the Dock.\n"
+    "- Before clicking or typing in an app, call computer_use with action \"capture\", mode \"som\" and app "
+    "set to that app's name. A capture without app only shows the frontmost window. Valid modes: \"som\", "
+    "\"vision\", \"ax\". Clicks fail until a capture in this session has picked the window.\n"
+    "- Click by the element number the capture returned, then capture again to see the result.\n"
+    "- Never say you clicked, typed or opened something unless that tool call succeeded. If a call returns "
+    "an error, read it, correct the arguments and try again (up to 3 times) before giving up.")
 
 
 def hermes_step_prompt(step: Step, ctx: WorkerContext) -> str:
@@ -55,6 +59,24 @@ _TOOL_TALK = re.compile(r"(?i)\b(capture|computer_use|mode|som|vision|ax|tool|re
                         r"delivery_mode|error|argument|parameter)\b")
 
 
+_CLAIMS_ACTION = re.compile(r"(?i)\b(clicked|typed|opened|pressed|launched|selected|entered|navigated|"
+                            r"switched|focused|scrolled|dragged)\b")
+_OBSERVE_ONLY = {"capture", "screenshot", "list_windows", "list_apps", "get_window", "zoom", "status"}
+
+
+def acted(calls: list[dict]) -> bool:
+    """Did Hermes make any call that changes something (not just a screenshot or a listing)?"""
+    for c in calls:
+        action = (c.get("action") or "").lower()
+        title = (c.get("title") or "").lower()
+        if action in _OBSERVE_ONLY or (not action and any(w in title for w in ("capture", "screenshot"))):
+            continue
+        if c.get("kind") in ("read", "search", "think", "fetch"):
+            continue
+        return True
+    return False
+
+
 def is_user_question(question: str) -> bool:
     q = question.strip()
     return q.endswith("?") and not _TOOL_TALK.search(q)
@@ -78,4 +100,11 @@ class HermesWorker:
                 return StepResult("failed", summary=f"Hermes stopped without finishing: {text.strip()}")
         if outcome == "failed":
             return StepResult("failed", summary=text)
+        calls = list(getattr(self.engine, "last_calls", []) or [])
+        if _CLAIMS_ACTION.search(text) and not acted(calls):
+            # Small models sometimes report an action they never made; the tool calls are the evidence.
+            return StepResult("failed", summary=(
+                f"Hermes said: {text.strip()} But it made no action call this turn (only "
+                f"{', '.join(c.get('action') or c.get('title') or 'tool' for c in calls) or 'no tool calls'}). "
+                "Use computer_use focus_app or click, and only report what a tool call did."))
         return StepResult("finished", summary=text)
