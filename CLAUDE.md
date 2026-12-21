@@ -32,7 +32,29 @@ The UI contract is the `emit(kind, data)` callback (`status`, `assistant`, `acti
 **Anything new must keep driving the UI through these**, so the panel, overlay, voice and terminal mode
 keep working unchanged.
 
-## Direction: Freefall is a Hermes plugin
+## Direction (decided 2026-12-21): Claude plans, Hermes does the work
+
+The owner keeps Claude (Ultra plan) for planning, judgment and review, and offloads execution to Hermes
+on cheap or local models so Claude usage goes further. Freefall is the bridge: `freefall delegate-mcp`
+(`freefall/delegate/`) is a stdio MCP server whose one tool, `delegate(task, done_when, kind, app,
+minutes)`, runs a whole task in Hermes over ACP (`[delegate] shell_model / screen_model`), routes Hermes's
+approvals to the user in a macOS dialog (the delegating model never answers them), optionally checks the
+screen with a cheap vision model (`check_model`) and returns a few lines of text. One task at a time.
+
+- Roadmap (15 use cases in 5 stages, with dependencies and Claude-usage savings):
+  [Claude Doc](https://claude.ai/artifact/DqKHNCp9o4yEmGihpnrrpm). Stage 0 = delegate + click-accuracy gate;
+  then night shift, watcher, phone remote, research, coding pair, second opinion; then memory keeper,
+  teach-by-showing, self-improving skills; then model tournament, swarm research, cross-device; then agent
+  company and personal OS.
+- Click-accuracy gate: `python -m freefall.grounding` (branch `grounding-test`) scores where a model would
+  click on saved screenshots (pixels, native localize, numbered elements). No model gets app tasks before it.
+- Facts learned 2026-12-20 on the Mac: Hermes's `focus_app` cannot launch apps (it selects an existing window;
+  `open -a` does); Hermes input is background by default; a capture without `app` is the frontmost window;
+  each Hermes call carries about 12k tokens of its own prompt. CuaDriver (MIT) is an MCP server of its own
+  with `launch_app`. Freefall's own pixel loop with qwen3-vl-30b missed small targets; candidates for app
+  tasks are Holo3.1/Holo4 (H Company API, 0..1000 coordinates). Fara1.5 is browser-only.
+
+## Earlier direction: Freefall as a Hermes plugin (superseded in part)
 
 Decided 2026-12-20, replacing the earlier "front end for Hermes" plan the same day. Hermes Agent 1.0
 ([docs](https://hermesagent.com/docs), Nous Research, MIT) ships its own desktop app with an overlay,
@@ -95,7 +117,8 @@ Hermes (desktop app / CLI / ACP)
 | H1 | `hermes-1-engine` | (done, PR #4) `HermesEngine` and `ACPClient` over `hermes acp`; the client is reused by P2 | carried into P2 |
 | P0 | `plugin-0-scaffold` | `freefall-guide` plugin skeleton (point, box, clear, status), `freefall guide` overlay helper, socket protocol, this file | unit tests; `hermes plugins validate` and a pointer drawn on the Mac |
 | P1 | `plugin-1-guide-mac` | (parked) Targets by accessibility name (via cua-driver or AX), `show_steps`, `wait_for_user` (AX focus polling, screenshot diff fallback; no input monitoring) | tests; a real guided task on the Mac |
-| P2 | `plugin-2-supervisor` | (current) Coordinator/verifier over ACP (`engine = "hermes"` + `orchestrate`; `HermesWorker`, one session per step, `[hermes] model` via `session/set_model`), then inside the plugin via `pre_llm_call` / `post_tool_call` / `pre_verify`; `/supervise` command | tests incl. fake-model e2e; a 3-step task on qwen3-vl-30b that plain Hermes on the same model fails |
+| P2 | `plugin-2-supervisor` | (paused; its ACP pieces are reused by D0) Coordinator/verifier over ACP (`engine = "hermes"` + `orchestrate`; `HermesWorker`, one session per step, `[hermes] model` via `session/set_model`), then inside the plugin via `pre_llm_call` / `post_tool_call` / `pre_verify`; `/supervise` command | tests incl. fake-model e2e; a 3-step task on qwen3-vl-30b that plain Hermes on the same model fails |
+| D0 | `delegate-0` | (current) `freefall delegate-mcp` for Claude → Hermes; grounding gate (`grounding-test`) | tests incl. fake-ACP e2e; one shell task and one app task delegated from Claude on the Mac |
 | P3 | `plugin-3-guide-linux` | Optional: Guide targets through AT-SPI on Linux | tests; real run on Linux |
 
 Process for every phase:
