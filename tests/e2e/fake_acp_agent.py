@@ -80,7 +80,8 @@ def chunk(sid: str, text: str) -> None:
 
 def prompt(rid: int, params: dict) -> None:
     sid = params["sessionId"]
-    text = " ".join(b.get("text", "") for b in params.get("prompt", []))
+    full = " ".join(b.get("text", "") for b in params.get("prompt", []))
+    text = full.splitlines()[0] if full else ""  # keywords come from the first line (the step goal)
     log(prompt_session=sid)
     cancelled.clear()
     stop = "end_turn"

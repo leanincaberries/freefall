@@ -109,7 +109,12 @@ class Plan:
 _IRREVERSIBLE_WORDS = re.compile(
     r"(?i)\b(send|sends|sent|email|reply|post|publish|tweet|buy|purchase|order|pay|checkout|check out|"
     r"transfer|donate|subscribe|delete|remove|erase|trash|wipe|format|uninstall|overwrite|submit|sign up|"
-    r"book|reserve|cancel|unsubscribe|password|settings|account|permission)\b")
+    r"book|reserve|cancel|unsubscribe|password)\b"
+    # settings, accounts and permissions only count when something is changed, not when a page is opened
+    r"|\b(change|changes|changing|turn on|turn off|switch on|switch off|enable|disable|reset|modify|update|"
+    r"grant|revoke|allow|deny|set)\b.*\b(settings?|account|permissions?|privacy|security|password)\b"
+    r"|\b(settings?|account|permissions?|privacy|security)\b.*\b(change|turn on|turn off|enable|disable|"
+    r"reset|modify|grant|revoke)\b")
 
 
 def looks_irreversible(text: str) -> bool:
