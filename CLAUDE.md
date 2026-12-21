@@ -94,7 +94,7 @@ Hermes (desktop app / CLI / ACP)
 | 1 | `phase-1-coordinator` | (done, PR #2) Coordinator/verifier around the local loop; code moves into P2 | carried into P2 |
 | H1 | `hermes-1-engine` | (done, PR #4) `HermesEngine` and `ACPClient` over `hermes acp`; the client is reused by P2 | carried into P2 |
 | P0 | `plugin-0-scaffold` | `freefall-guide` plugin skeleton (point, box, clear, status), `freefall guide` overlay helper, socket protocol, this file | unit tests; `hermes plugins validate` and a pointer drawn on the Mac |
-| P1 | `plugin-1-guide-mac` | Targets by accessibility name (via cua-driver or AX), `show_steps`, `wait_for_user` (AX focus polling, screenshot diff fallback; no input monitoring) | tests; a real guided task on the Mac |
+| P1 | `plugin-1-guide-mac` | (parked) Targets by accessibility name (via cua-driver or AX), `show_steps`, `wait_for_user` (AX focus polling, screenshot diff fallback; no input monitoring) | tests; a real guided task on the Mac |
 | P2 | `plugin-2-supervisor` | (current) Coordinator/verifier over ACP (`engine = "hermes"` + `orchestrate`; `HermesWorker`, one session per step, `[hermes] model` via `session/set_model`), then inside the plugin via `pre_llm_call` / `post_tool_call` / `pre_verify`; `/supervise` command | tests incl. fake-model e2e; a 3-step task on qwen3-vl-30b that plain Hermes on the same model fails |
 | P3 | `plugin-3-guide-linux` | Optional: Guide targets through AT-SPI on Linux | tests; real run on Linux |
 
