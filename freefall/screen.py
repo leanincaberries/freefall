@@ -32,6 +32,8 @@ _NORM1000_PATTERNS = [
     r"gui-owl",
     r"cogagent",
     r"seed[-_]?vl",
+    r"holo[-_]?\d",  # H Company Holo3/Holo4: x, y in 0..1000 of the image sent
+    r"fara\d",  # Microsoft Fara1.5 (Qwen3.5-based): normalised coordinates
 ]
 
 

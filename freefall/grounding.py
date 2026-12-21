@@ -7,10 +7,12 @@ Each case is a folder made beforehand on the machine under test:
                            "elements": [{"label", "role", "frame": [x, y, w, h]}, ...],  # same coordinates
                            "targets": [{"instruction": "Click the 7 button", "element": <index>}]}
 
-Two ways of asking are scored for every target:
+Three ways of asking can be scored for every target:
 
 * ``pixels``: the normal Freefall prompt and tools; the model's click is mapped to the screen exactly as the
   local loop maps it (``Frame.to_screen``) and must land inside the target element's frame.
+* ``localize``: one short grounding question ("where is <target>?", answered as x, y in 0..1000 of the image),
+  the way computer-use models such as Holo and Fara are asked natively; no tools, no Freefall prompt.
 * ``numbered``: the screenshot with numbered boxes over the elements, plus the element list; the model answers
   with a number, as with CuaDriver's numbered elements, and must name the target element.
 
@@ -132,6 +134,34 @@ def ask_pixels(llm, case: Case, target: dict, space: str, attempt: int) -> Resul
                   screen_point=(sx, sy), miss_distance=round(((sx - cx) ** 2 + (sy - cy) ** 2) ** 0.5, 1))
 
 
+LOCALIZE_PROMPT = ("Localize an element on the GUI image according to the provided target and output a click "
+                   "position as JSON {\"x\": int, \"y\": int}, with x and y from 0 to 1000 relative to the image "
+                   "width and height. Your target is: ")
+
+
+def _target_text(instruction: str) -> str:
+    return re.sub(r"(?i)^\s*(click|press|select|open)\s+(on\s+)?", "", instruction).strip() or instruction
+
+
+def ask_localize(llm, case: Case, target: dict, attempt: int) -> Result:
+    frame = _frame(case, "norm1000")
+    messages = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": frame.data_url(80)}},
+        {"type": "text", "text": LOCALIZE_PROMPT + _target_text(target["instruction"])}]}]
+    reply = _ask(llm, messages, [])
+    base = dict(case=case.name, instruction=target["instruction"], mode="localize", attempt=attempt)
+    text = reply.text or ""
+    m = re.search(r'"?x"?\s*[:=]\s*(-?[\d.]+).*?"?y"?\s*[:=]\s*(-?[\d.]+)', text, re.S) or \
+        re.search(r"(-?[\d.]+)\s*,\s*(-?[\d.]+)", text)
+    if not m:
+        return Result(**base, hit=False, answer=f"no x, y in reply: {text[:100]}")
+    sx, sy = frame.to_screen(float(m.group(1)), float(m.group(2)))
+    el = case.elements[int(target["element"])]
+    cx, cy = el.center()
+    return Result(**base, hit=el.contains(sx, sy), answer=text[:120], screen_point=(sx, sy),
+                  miss_distance=round(((sx - cx) ** 2 + (sy - cy) ** 2) ** 0.5, 1))
+
+
 def numbered_image(case: Case) -> Image.Image:
     """The screenshot with a numbered box over every element, like a set-of-marks capture."""
     img = case.image.copy()
@@ -165,7 +195,7 @@ def ask_numbered(llm, case: Case, target: dict, attempt: int) -> Result:
                   hit=chosen == int(target["element"]), answer=(reply.text or "")[:120], chosen=chosen)
 
 
-def run(llm, cases: list[Case], repeats: int = 3, modes: tuple[str, ...] = ("pixels", "numbered"),
+def run(llm, cases: list[Case], repeats: int = 3, modes: tuple[str, ...] = ("pixels", "localize", "numbered"),
         log=print) -> list[Result]:
     space = resolve_coordinate_space(llm.cfg.model.get("coordinate_space", "auto") if hasattr(llm, "cfg")
                                      else "auto", llm.model)
@@ -175,8 +205,12 @@ def run(llm, cases: list[Case], repeats: int = 3, modes: tuple[str, ...] = ("pix
             for attempt in range(1, repeats + 1):
                 for mode in modes:
                     try:
-                        r = (ask_pixels(llm, case, target, space, attempt) if mode == "pixels"
-                             else ask_numbered(llm, case, target, attempt))
+                        if mode == "pixels":
+                            r = ask_pixels(llm, case, target, space, attempt)
+                        elif mode == "localize":
+                            r = ask_localize(llm, case, target, attempt)
+                        else:
+                            r = ask_numbered(llm, case, target, attempt)
                     except LLMError as e:
                         r = Result(case=case.name, instruction=target["instruction"], mode=mode, attempt=attempt,
                                    hit=False, answer=f"error: {e}"[:120])
@@ -188,7 +222,7 @@ def run(llm, cases: list[Case], repeats: int = 3, modes: tuple[str, ...] = ("pix
 
 def summary(results: list[Result], model: str) -> str:
     lines = [f"Model: {model}", ""]
-    for mode in ("pixels", "numbered"):
+    for mode in ("pixels", "localize", "numbered"):
         rs = [r for r in results if r.mode == mode]
         if not rs:
             continue
@@ -198,7 +232,7 @@ def summary(results: list[Result], model: str) -> str:
             for instr in dict.fromkeys(r.instruction for r in rs if r.case == case):
                 group = [r for r in rs if r.case == case and r.instruction == instr]
                 extra = ""
-                if mode == "pixels":
+                if mode in ("pixels", "localize"):
                     d = [r.miss_distance for r in group if r.miss_distance is not None and not r.hit]
                     extra = f"  (misses land {min(d):.0f}-{max(d):.0f} from centre)" if d else ""
                 lines.append(f"    {case:12} {instr:40} {sum(r.hit for r in group)}/{len(group)}{extra}")
@@ -262,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path)
     p.add_argument("--model")
     p.add_argument("--repeats", type=int, default=3)
-    p.add_argument("--modes", default="pixels,numbered")
+    p.add_argument("--modes", default="pixels,localize,numbered")
     p.add_argument("--out", type=Path)
     a = p.parse_args(argv)
 
