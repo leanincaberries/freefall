@@ -101,12 +101,15 @@ def main(argv: list[str] | None = None) -> int:
     _add_model_flags(p_doc)
     p_doc.add_argument("--no-model", action="store_true", help="skip the model test")
 
+    p_guide = sub.add_parser("guide", help="show the Guide overlay that Hermes's freefall-guide plugin draws on")
+    p_guide.add_argument("--socket", help="socket path (default ~/.freefall/guide.sock)")
+
     p_init = sub.add_parser("init", help="write a starter config file")
     p_init.add_argument("--config", help="where to write it")
     p_init.add_argument("--force", action="store_true")
 
     raw = list(argv if argv is not None else sys.argv[1:])
-    if not raw or raw[0] not in ("gui", "run", "doctor", "init", "-h", "--help", "--version"):
+    if not raw or raw[0] not in ("gui", "run", "doctor", "guide", "init", "-h", "--help", "--version"):
         raw = ["gui", *raw]  # `freefall --model x` opens the panel
     args = parser.parse_args(raw)
 
@@ -121,6 +124,11 @@ def main(argv: list[str] | None = None) -> int:
         path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
         print(f"Wrote {path}")
         return 0
+
+    if args.cmd == "guide":
+        from .guide.app import run_guide_overlay
+
+        return run_guide_overlay(args.socket)
 
     cfg = load_config(args.config)
     apply_overrides(cfg, **{k: getattr(args, k, None) for k in (
