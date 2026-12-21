@@ -26,7 +26,7 @@ without the helper they return `{"ok": false, "error": "...start it with `freefa
 
 ## Tests
 
-`tests/test_guide_plugin.py` (19 tests): registration matches `plugin.yaml`; the plugin imports only the
+`tests/test_guide_plugin.py` (22 tests): registration matches `plugin.yaml`; the plugin imports only the
 standard library; no click/type/move op exists; tools report a missing or dead helper; a full round
 trip through a real socket; invalid input (range, NaN, bool, string, bad box, version) is refused and
 nothing is drawn; label cleaning; mark cap; non-JSON and oversize requests; socket permissions;
