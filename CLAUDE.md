@@ -75,8 +75,12 @@ Hermes (desktop app / CLI / ACP)
   click/type/drag/scroll/key/focus_app; `computer_use.permission_mode = standard|bounded`.
   Background mode does not move the user's cursor, so "user moved the mouse" no longer means a
   conflict: Stop and the hotkey stay the primary brakes.
-- The user's Mac has Hermes 0.22.4 (Homebrew) with config in `~/.hermes`; the docs describe 1.0.
-  Check method names against the installed version before relying on them.
+- The user's Mac has the Hermes desktop app **1.0.8** (CLI at `~/.local/bin/hermes`, a symlink into
+  `/Applications/Hermes Agent.app`, bundled CuaDriver 0.76.3) and the older Homebrew **0.22.4** still
+  first on PATH. Both share `~/.hermes`. Always call 1.0.8 by its full path until Homebrew's copy is
+  removed. `~/.hermes/config.yaml` has `platform_toolsets.acp: [hermes-acp, computer_use]`.
+- The bundled CuaDriver is a different app from the 0.21.0 one granted earlier: it needs its own
+  Screen Recording and Accessibility grants, given by the user in System Settings.
 
 ## Phases (one branch and one pull request each)
 

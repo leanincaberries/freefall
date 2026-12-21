@@ -32,11 +32,16 @@ trip through a real socket; invalid input (range, NaN, bool, string, bad box, ve
 nothing is drawn; label cleaning; mark cap; non-JSON and oversize requests; socket permissions;
 stale-socket replacement; refusal to overwrite a regular file or start twice; the CLI command.
 
-## Still to check on the Mac (each command shown to the user first)
+## Real run on the Mac (2026-12-20, Hermes 1.0.8)
 
-- Hermes 1.0 installed; `ctx.register_tool` signature matches the installed version.
-- `hermes plugins validate hermes_plugins/freefall_guide`.
-- Copy to `~/.hermes/plugins/freefall_guide/`, `hermes plugins enable freefall-guide`, run
-  `freefall guide`, and ask Hermes to point at something: a pointer appears and nothing is clicked.
-- The overlay on macOS stays above full-screen apps and ignores clicks (it is the same window class
-  the old panel used).
+- `hermes plugins validate` passed, including its security scan and isolated registration check.
+- Copied to `~/.hermes/plugins/`, `hermes plugins enable freefall-guide`: listed as 0.1.0, enabled;
+  tools load from the next session.
+- With `freefall guide` running, a new Hermes chat called `guide_point_at` for the Apple menu: a pointer
+  and label appeared at the top-left Apple icon, nothing was clicked, Ctrl+C removed the overlay.
+- Hermes had no screenshot (the bundled CuaDriver lacked Screen Recording), so it pointed from the
+  standard macOS layout. P1 must not let a pointer rest on a guess: point only from a fresh screenshot
+  or an accessibility target, and say so when neither is available.
+- When computer use was blocked, Hermes tried a screenshot through its terminal tool instead. P1's
+  Guide skill should tell Hermes to use only the computer-use screenshot and the guide tools, and to
+  stop and ask for permissions rather than work around them.
