@@ -11,6 +11,12 @@ Speaks JSON-RPC 2.0 over stdio. Behaviour depends on the prompt text:
   "stubborn"   -> starts a child process, then ignores session/cancel (must be killed)
   "late"       -> ends the turn, then asks for permission afterwards
   "badid"      -> sends a response with an invalid id first, then replies normally
+  "askme"      -> replies "QUESTION: Which file?" (a supervised step that needs the user)
+  "refuseme"   -> ends the turn with stopReason=refusal
+  "selfcancel" -> ends the turn with stopReason=cancelled without a session/cancel
+  "whichmodel" -> replies with the model set by session/set_model (or "default")
+  "fakeclaim"  -> only captures the screen, then claims "I clicked the Calculator icon."
+session/set_model accepts any model except "no-such-model".
 Env: FAKE_ACP_LOG = file for JSON lines about what happened; FAKE_ACP_SLOW_INIT = seconds to stall
 initialize.
 """
@@ -28,6 +34,7 @@ lock = threading.Lock()
 pending: dict[int, dict] = {}
 answers: dict[int, threading.Event] = {}
 cancelled = threading.Event()
+models: dict[str, str] = {}
 next_id = 1000
 
 
@@ -74,7 +81,9 @@ def chunk(sid: str, text: str) -> None:
 
 def prompt(rid: int, params: dict) -> None:
     sid = params["sessionId"]
-    text = " ".join(b.get("text", "") for b in params.get("prompt", []))
+    full = " ".join(b.get("text", "") for b in params.get("prompt", []))
+    text = full.splitlines()[0] if full else ""  # keywords come from the first line (the step goal)
+    log(prompt_session=sid)
     cancelled.clear()
     stop = "end_turn"
     if "click" in text:
@@ -117,6 +126,20 @@ def prompt(rid: int, params: dict) -> None:
     elif "badid" in text:
         send({"jsonrpc": "2.0", "id": [rid], "result": {"stopReason": "end_turn"}})
         chunk(sid, "still fine")
+    elif "fakeclaim" in text:
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t4", "title": "computer_use", "kind": "other",
+                     "status": "pending", "rawInput": {"action": "capture", "mode": "som"}})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t4", "status": "completed"})
+        chunk(sid, "I clicked the Calculator icon.")
+    elif "askme" in text:
+        chunk(sid, "I looked.\nQUESTION: Which file?")
+    elif "selfcancel" in text:
+        stop = "cancelled"  # Hermes gives up on its own; nobody sent session/cancel
+    elif "refuseme" in text:
+        chunk(sid, "I won't do that.")
+        stop = "refusal"
+    elif "whichmodel" in text:
+        chunk(sid, f"model={models.get(sid, 'default')}")
     elif "files" in text:
         res = ask("fs/read_text_file", {"sessionId": sid, "path": "/etc/hosts"})
         chunk(sid, f"fs_error={(res.get('error') or {}).get('code')}")
@@ -154,9 +177,17 @@ def main() -> None:
                 "agentInfo": {"name": "fake-hermes", "version": "0.0.1"}, "authMethods": []}})
         elif m == "session/new":
             sessions += 1
+            log(new_session=f"s{sessions}")
             send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": f"s{sessions}"}})
         elif m == "session/prompt":
             threading.Thread(target=prompt, args=(rid, p), daemon=True).start()
+        elif m == "session/set_model":
+            log(set_model=p.get("modelId"), session=p.get("sessionId"))
+            if p.get("modelId") == "no-such-model":
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "unknown model"}})
+            else:
+                models[p["sessionId"]] = p["modelId"]
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif m == "session/cancel":
             cancelled.set()
         elif rid is not None:

@@ -129,6 +129,21 @@ freefall doctor --engine hermes                # checks hermes, the ACP handshak
 
 Or set `engine = "hermes"` under `[agent]`. Freefall talks to `hermes acp` (Agent Client Protocol).
 Guide mode still uses Freefall's own engine for now.
+### Coordinator mode (experimental)
+
+For longer, multi-step tasks, a coordinator can plan the request, hand each step to a worker, and have
+a separate verifier check every step against a fresh screenshot before moving on. Failed steps are
+retried, then replanned; steps that send, buy, delete or change settings always ask you first.
+
+```bash
+freefall run --orchestrate "open notes, make a new note and type my shopping list"
+freefall tasks                       # saved plans, so long tasks can resume
+freefall run --resume last           # continue the latest unfinished task
+```
+
+Or set `orchestrate = true` under `[agent]`. Plans live in `tasks/` next to your config file
+(`plan.md` is human-readable). Guide mode always uses the single-agent loop.
+See [CLAUDE.md](CLAUDE.md) for the architecture and roadmap.
 
 ## Choosing a model
 

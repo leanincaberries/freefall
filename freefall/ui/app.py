@@ -254,9 +254,14 @@ class FreefallApp(QObject):
             self.overlay.clear_annotations()
         elif kind == "ripple" and self.overlay:
             self.overlay.ripple(data)
-        elif kind == "plan":
+        elif kind == "plan":  # coordinator mode
             p.add_message("note", "Plan:\n" + "\n".join(
-                f"{'✓' if st.get('status') == 'done' else '•'} {st.get('goal', '')}" for st in data.get("steps", [])))
+                f"{'✓' if st['status'] == 'done' else '•'} {st['goal']}" + (" (asks first)" if st.get("irreversible") else "")
+                for st in data.get("steps", [])))
+        elif kind == "step":
+            p.add_message("action", f"Step {data['id']}: {data['goal']}")
+        elif kind == "verdict" and not data.get("passed"):
+            p.add_message("note", f"Step {data['id']} didn't check out: {data.get('reason', '')}")
         elif kind == "done":
             if data.get("reason") in ("stopped", "paused"):
                 p.add_message("note", data.get("text", ""))

@@ -37,7 +37,12 @@ keep working unchanged.
 Decided 2026-12-20, replacing the earlier "front end for Hermes" plan the same day. Hermes Agent 1.0
 ([docs](https://hermesagent.com/docs), Nous Research, MIT) ships its own desktop app with an overlay,
 voice, approval cards and local models, so Freefall no longer builds a panel, voice or approval UI.
-Freefall fills two gaps, as Hermes plugins plus small helpers:
+**Scope, decided 2026-12-20 by the owner: Freefall's one job is making Hermes computer use reliable on
+small models (item 2 below).** Guide mode (item 1) is parked: its scaffold works (PR #5) but gets no new
+features unless the owner asks. First model under test: qwen3-vl-30b through OpenRouter; later local runs on
+an M1 MacBook Pro with 32 GB.
+
+Freefall fills these gaps, as Hermes plugins plus small helpers:
 
 1. **Guide mode on macOS (then Linux)**: Hermes points at where to click; the user clicks. The only
    existing Guide plugin, the third-party `screen-overlay`, is Windows-only. Ours is
@@ -89,8 +94,8 @@ Hermes (desktop app / CLI / ACP)
 | 1 | `phase-1-coordinator` | (done, PR #2) Coordinator/verifier around the local loop; code moves into P2 | carried into P2 |
 | H1 | `hermes-1-engine` | (done, PR #4) `HermesEngine` and `ACPClient` over `hermes acp`; the client is reused by P2 | carried into P2 |
 | P0 | `plugin-0-scaffold` | `freefall-guide` plugin skeleton (point, box, clear, status), `freefall guide` overlay helper, socket protocol, this file | unit tests; `hermes plugins validate` and a pointer drawn on the Mac |
-| P1 | `plugin-1-guide-mac` | Targets by accessibility name (via cua-driver or AX), `show_steps`, `wait_for_user` (AX focus polling, screenshot diff fallback; no input monitoring) | tests; a real guided task on the Mac |
-| P2 | `plugin-2-supervisor` | Coordinator/verifier over ACP, then inside the plugin via `pre_llm_call` / `post_tool_call` / `pre_verify`; `/supervise` command | tests incl. fake-model e2e; a 3-step task on qwen3-vl-30b that plain Hermes on the same model fails |
+| P1 | `plugin-1-guide-mac` | (parked) Targets by accessibility name (via cua-driver or AX), `show_steps`, `wait_for_user` (AX focus polling, screenshot diff fallback; no input monitoring) | tests; a real guided task on the Mac |
+| P2 | `plugin-2-supervisor` | (current) Coordinator/verifier over ACP (`engine = "hermes"` + `orchestrate`; `HermesWorker`, one session per step, `[hermes] model` via `session/set_model`), then inside the plugin via `pre_llm_call` / `post_tool_call` / `pre_verify`; `/supervise` command | tests incl. fake-model e2e; a 3-step task on qwen3-vl-30b that plain Hermes on the same model fails |
 | P3 | `plugin-3-guide-linux` | Optional: Guide targets through AT-SPI on Linux | tests; real run on Linux |
 
 Process for every phase:
