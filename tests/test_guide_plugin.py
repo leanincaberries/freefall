@@ -118,8 +118,57 @@ def test_dead_socket_is_reported(sock_path):
     assert reply["ok"] is False and "Could not reach" in reply["error"]
 
 
-def test_handler_survives_bad_args(sock_path):
-    assert json.loads(plugin_tools.point_at(None))["ok"] is False
+def test_handler_survives_bad_args(helper):
+    for bad in (None, "x=0.5", [0.5, 0.5], 7):
+        assert json.loads(plugin_tools.point_at(bad))["ok"] is False
+        assert json.loads(plugin_tools.highlight_box(bad))["ok"] is False
+    assert helper == []
+
+
+def test_existing_shared_folder_is_refused_not_chmodded(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o777)
+    with pytest.raises(RuntimeError, match="writable by other users"):
+        GuideServer(lambda m: {"ok": True}, shared / "guide.sock").start()
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o777
+
+
+def test_existing_private_folder_keeps_its_mode(tmp_path):
+    own = tmp_path / "own"
+    own.mkdir(mode=0o755)
+    os.chmod(own, 0o755)
+    server = GuideServer(lambda m: {"ok": True}, own / "guide.sock")
+    server.start()
+    server.stop()
+    assert stat.S_IMODE(own.stat().st_mode) == 0o755
+
+
+def test_draw_runs_on_the_qt_main_thread(tmp_path):
+    """Server threads must never touch the overlay widget directly."""
+    import threading
+
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QCoreApplication, QObject, Signal, Slot
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    seen = []
+
+    class Bridge(QObject):
+        drawn = Signal(str, object)
+
+        @Slot(str, object)
+        def on_draw(self, op, a):
+            seen.append(threading.current_thread() is threading.main_thread())
+
+    bridge = Bridge()
+    bridge.drawn.connect(bridge.on_draw)
+    t = threading.Thread(target=lambda: bridge.drawn.emit("clear", None))
+    t.start()
+    t.join()
+    app.processEvents()
+    assert seen == [True]
 
 
 # -- end to end through the socket ---------------------------------------------------------

@@ -31,8 +31,7 @@ class GuideServer:
         self._stopping = threading.Event()
 
     def start(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.path.parent, 0o700)
+        self._check_dir(self.path.parent)
         if self.path.exists() or self.path.is_symlink():
             if not stat.S_ISSOCK(self.path.lstat().st_mode):
                 raise RuntimeError(f"{self.path} exists and is not a socket; not removing it")
@@ -51,6 +50,19 @@ class GuideServer:
         self._sock = sock
         self._thread = threading.Thread(target=self._serve, name="guide-server", daemon=True)
         self._thread.start()
+
+    @staticmethod
+    def _check_dir(parent: Path) -> None:
+        """Use a directory only the user can open. Create it private; never chmod an existing one."""
+        if not parent.exists():
+            parent.mkdir(mode=0o700, parents=True)
+            return
+        st = parent.stat()
+        if st.st_uid != os.getuid():
+            raise RuntimeError(f"{parent} belongs to another user; choose a socket path in your own folder")
+        if st.st_mode & 0o022:
+            raise RuntimeError(
+                f"{parent} is writable by other users; choose a private folder (default ~/.freefall)")
 
     def _alive(self) -> bool:
         try:

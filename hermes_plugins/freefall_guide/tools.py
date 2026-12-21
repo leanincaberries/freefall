@@ -11,6 +11,10 @@ def _reply(result: dict) -> str:
     return json.dumps(result)
 
 
+def _args(args: object) -> dict:
+    return args if isinstance(args, dict) else {}
+
+
 def _call(message: dict) -> str:
     try:
         return _reply(client.send(message))
@@ -19,12 +23,12 @@ def _call(message: dict) -> str:
 
 
 def point_at(args: dict, **_kwargs) -> str:
-    args = args or {}
+    args = _args(args)
     return _call({"op": "point", "x": args.get("x"), "y": args.get("y"), "label": args.get("label", "")})
 
 
 def highlight_box(args: dict, **_kwargs) -> str:
-    args = args or {}
+    args = _args(args)
     return _call({"op": "box", **{k: args.get(k) for k in ("x1", "y1", "x2", "y2")}, "label": args.get("label", "")})
 
 

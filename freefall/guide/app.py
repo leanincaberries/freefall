@@ -24,17 +24,17 @@ class GuideController:
             req = parse(msg)
         except GuideError as exc:
             return {"ok": False, "error": str(exc)}
-        with self._lock:
+        with self._lock:  # draw in the same order the state changes
             reply = self.state.apply(req)
-        if req.op == "clear":
-            self.draw("clear", None)
-        elif req.mark is not None:
-            self.draw("mark", req.mark.annotation())
+            if req.op == "clear":
+                self.draw("clear", None)
+            elif req.mark is not None:
+                self.draw("mark", req.mark.annotation())
         return reply
 
 
 def run_guide_overlay(socket_path: str | None = None) -> int:
-    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtCore import QObject, Signal, Slot
     from PySide6.QtWidgets import QApplication
 
     from ..ui.overlay import Overlay
@@ -43,22 +43,24 @@ def run_guide_overlay(socket_path: str | None = None) -> int:
     overlay = Overlay(app.primaryScreen(), stop_hint="Freefall Guide: Ctrl+C in the terminal to quit")
 
     class Bridge(QObject):
+        """Lives on the main thread; server threads emit, Qt queues the slot onto the UI thread."""
+
         drawn = Signal(str, object)
 
+        @Slot(str, object)
+        def on_draw(self, op: str, annotation: object) -> None:
+            if op == "clear":
+                overlay.clear_annotations()
+            else:
+                overlay.add_annotation(annotation)
+
     bridge = Bridge()
-
-    def on_draw(op: str, annotation: object) -> None:
-        if op == "clear":
-            overlay.clear_annotations()
-        else:
-            overlay.add_annotation(annotation)
-
-    bridge.drawn.connect(on_draw)
+    bridge.drawn.connect(bridge.on_draw)
     controller = GuideController(lambda op, a: bridge.drawn.emit(op, a))
     server = GuideServer(controller.handle, socket_path)
     try:
         server.start()
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         print(f"freefall guide: {exc}", file=sys.stderr)
         return 1
     overlay.show()
