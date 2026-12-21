@@ -75,6 +75,12 @@ DEFAULTS: dict[str, Any] = {
         "turn_timeout": 900,  # seconds before a request is cancelled
         "model": "",  # optional: model Hermes uses for Freefall's sessions (ACP session/set_model)
     },
+    "delegate": {
+        "shell_model": "",  # model Hermes uses for delegated shell/file tasks; empty = Hermes's default
+        "screen_model": "",  # model Hermes uses for delegated app tasks (pick one the grounding test passed)
+        "check_model": "",  # vision model that checks the screen after an app task; empty = [model] model
+        "max_minutes": 10,  # time limit per delegated task
+    },
     "voice": {
         "stt": "local",  # local | api | off
         "whisper_model": "base.en",

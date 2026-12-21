@@ -61,6 +61,12 @@ cwd = "~"                # working directory for Hermes sessions
 turn_timeout = 900       # seconds before a request is cancelled
 # model = ""             # model Hermes uses for Freefall's sessions; empty = Hermes's own default
 
+[delegate]               # `freefall delegate-mcp`: Claude hands Hermes whole tasks (MCP server)
+shell_model = ""         # model for shell/file tasks; empty = Hermes's default
+screen_model = ""        # model for app tasks; use one the grounding test passed
+check_model = ""         # vision model that checks the screen afterwards; empty = [model] model
+max_minutes = 10         # time limit per delegated task
+
 [voice]
 stt = "local"            # local (faster-whisper) | api | off
 whisper_model = "base.en"
@@ -118,12 +124,16 @@ def main(argv: list[str] | None = None) -> int:
     p_guide = sub.add_parser("guide", help="show the Guide overlay that Hermes's freefall-guide plugin draws on")
     p_guide.add_argument("--socket", help="socket path (default ~/.freefall/guide.sock)")
 
+    p_del = sub.add_parser("delegate-mcp", help="MCP server (stdio) that lets Claude hand Hermes whole tasks")
+    p_del.add_argument("--config", help="config file")
+
     p_init = sub.add_parser("init", help="write a starter config file")
     p_init.add_argument("--config", help="where to write it")
     p_init.add_argument("--force", action="store_true")
 
     raw = list(argv if argv is not None else sys.argv[1:])
-    if not raw or raw[0] not in ("gui", "run", "doctor", "guide", "init", "tasks", "-h", "--help", "--version"):
+    if not raw or raw[0] not in ("gui", "run", "doctor", "guide", "init", "tasks", "delegate-mcp", "-h", "--help",
+                                   "--version"):
         raw = ["gui", *raw]  # `freefall --model x` opens the panel
     args = parser.parse_args(raw)
 
@@ -151,6 +161,10 @@ def main(argv: list[str] | None = None) -> int:
         "provider", "model", "base_url", "api_key", "coordinate_space", "tool_mode", "mode",
         "max_steps", "confirm", "engine", "orchestrate")})
 
+    if args.cmd == "delegate-mcp":
+        from .delegate.mcp_server import run_delegate_server
+
+        return run_delegate_server(cfg)
     if args.cmd == "doctor":
         from .doctor import run_doctor
 
