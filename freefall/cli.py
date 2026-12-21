@@ -232,7 +232,7 @@ def run_terminal(cfg, task: str, resume: str | None = None) -> int:
         print(f"{dim}{lead}Hermes Agent via `{cmd}` | mode={info['mode']} | Ctrl+C stops{reset}")
     else:
         print(f"{dim}{info['model']} @ {info['base_url']} | coords={info['coordinate_space']} | mode={info['mode']}"
-              f" | Ctrl+C stops{reset}")
+              f"{' | coordinator' if info.get('orchestrate') else ''} | Ctrl+C stops{reset}")
     if resume:
         from .orchestrator.plan import TaskStore
 
@@ -249,9 +249,6 @@ def run_terminal(cfg, task: str, resume: str | None = None) -> int:
             return 1
         print(f"{dim}resuming {plan.task_id}: {plan.request}{reset}")
         task = task or "Continue the task."
-    info = agent.info()
-    print(f"{dim}{info['model']} @ {info['base_url']} | coords={info['coordinate_space']} | mode={info['mode']}"
-          f"{' | coordinator' if info.get('orchestrate') else ''} | Ctrl+C stops{reset}")
 
     def one(text: str) -> None:
         t = threading.Thread(target=agent.run, args=(text,), daemon=True)
@@ -264,19 +261,26 @@ def run_terminal(cfg, task: str, resume: str | None = None) -> int:
             agent.stop()
             t.join()  # bounded: the engines wind down or kill what they started
 
-    if task:
-        one(task)
-        if hasattr(agent, "close"):
-            agent.close()
+    try:
+        if task:
+            one(task)
+            return 0
+        _interactive(agent, one, bold, dim, reset)
         return 0
+    finally:
+        if hasattr(agent, "close"):
+            agent.close()  # ends Hermes and anything it started
+
+
+def _interactive(agent, one, bold: str, dim: str, reset: str) -> None:
     while True:
         try:
             text = input(f"{bold}you:{reset} ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
-            return 0
+            return
         if text in ("exit", "quit"):
-            return 0
+            return
         if text == "/reset":
             agent.reset()
             continue

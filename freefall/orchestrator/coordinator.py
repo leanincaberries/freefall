@@ -150,6 +150,8 @@ class Coordinator:
         self.mode = mode
         if self.agent:
             self.agent.set_mode(mode)
+        if self.hermes:
+            self.hermes.set_mode(mode)
 
     def reset(self) -> None:
         if not self.running:
@@ -197,8 +199,8 @@ class Coordinator:
         """Run (or continue) one request to completion. Blocking; call from a worker thread."""
         if self.mode == "guide":
             # Guide mode only points and waits for the user: the single-agent loop does it well.
-            if self.agent is None:
-                raise RuntimeError("guide mode needs the screen agent")
+            if self.agent is None:  # Hermes: its engine answers guide mode with a clear message
+                return self.hermes.run(user_text) if self.hermes else "Guide mode isn't available here."
             return self.agent.run(user_text)
         self.stop_event.clear()
         self._running = True

@@ -178,6 +178,10 @@ class HermesEngine:
             reply, reason = self._turn(prompt)
         except _Stopping:
             return "stopped", "Stopped."
+        finally:
+            self._turn_open = False  # late updates and permission requests are refused from here on
+        if reason == "stopped" and not self.stop_event.is_set():
+            return "failed", "Hermes cancelled the step by itself."  # not the user's Stop
         if reason == "stopped":
             return "stopped", reply
         if self._last_stop_reason in ("refusal", "max_tokens", "max_turn_requests"):
@@ -273,10 +277,11 @@ class HermesEngine:
         return reply, "done"
 
     def _cancel(self) -> None:
-        if self.client and self.client.alive and self.session_id:
+        client, sid = self.client, self.session_id  # stop() runs on another thread than the turn
+        if client and client.alive and sid:
             try:
-                self.client.notify("session/cancel", {"sessionId": self.session_id})
-            except ACPError:
+                client.notify("session/cancel", {"sessionId": sid})
+            except Exception:  # noqa: BLE001 - a failed cancel must never break Stop
                 pass
 
     # -- agent → us --------------------------------------------------------------------------------------------

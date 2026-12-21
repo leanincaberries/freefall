@@ -13,6 +13,7 @@ Speaks JSON-RPC 2.0 over stdio. Behaviour depends on the prompt text:
   "badid"      -> sends a response with an invalid id first, then replies normally
   "askme"      -> replies "QUESTION: Which file?" (a supervised step that needs the user)
   "refuseme"   -> ends the turn with stopReason=refusal
+  "selfcancel" -> ends the turn with stopReason=cancelled without a session/cancel
   "whichmodel" -> replies with the model set by session/set_model (or "default")
 session/set_model accepts any model except "no-such-model".
 Env: FAKE_ACP_LOG = file for JSON lines about what happened; FAKE_ACP_SLOW_INIT = seconds to stall
@@ -125,6 +126,8 @@ def prompt(rid: int, params: dict) -> None:
         chunk(sid, "still fine")
     elif "askme" in text:
         chunk(sid, "I looked.\nQUESTION: Which file?")
+    elif "selfcancel" in text:
+        stop = "cancelled"  # Hermes gives up on its own; nobody sent session/cancel
     elif "refuseme" in text:
         chunk(sid, "I won't do that.")
         stop = "refusal"

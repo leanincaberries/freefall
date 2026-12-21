@@ -216,3 +216,23 @@ def test_supervised_cli_banner(tmp_path, monkeypatch):
     out = subprocess.run([sys.executable, "-m", "freefall", "run", "--config", str(cfg_path), "hello"],
                          capture_output=True, text=True, timeout=60, env=env)
     assert "Supervised: Hermes steps, planner plans and checks" in out.stdout, out.stdout + out.stderr
+
+
+def test_hermes_cancelling_by_itself_is_a_failed_step_not_a_stop(supervised):
+    llm = FakeLLM(plan("selfcancel"), reply(call("finish", message="Gave up.")))
+    c, events = supervised(llm)
+    out = c.run("try it")
+    assert out != "Stopped."
+    failed = [d for k, d in events if k == "verdict" and not d["passed"]]
+    assert failed and "cancelled the step by itself" in failed[0]["reason"]
+
+
+def test_mode_switch_reaches_hermes_and_guide_mode_answers_cleanly(supervised):
+    c, events = supervised(FakeLLM())
+    c.set_mode("guide")
+    assert c.hermes.mode == "guide"
+    out = c.run("show me where Wi-Fi is")
+    assert "Guide mode" in out
+    assert any(k == "done" for k, _ in events)
+    c.set_mode("do")
+    assert c.hermes.mode == "do"
